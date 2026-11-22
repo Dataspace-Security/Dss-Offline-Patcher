@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +31,9 @@ type Options struct {
 	Mechs    string // AUTH mechanisms offered after TLS, e.g. "PLAIN LOGIN" ("" = no AUTH)
 	User     string // accepted credentials
 	Pass     string
+	// Reject: recipient addresses refused at RCPT TO (550), like a relay
+	// that does not serve their domain.
+	Reject []string
 }
 
 // Message is one accepted mail.
@@ -203,7 +207,12 @@ func (s *Server) handle(c net.Conn) {
 			msg = Message{From: addrArg(arg, "FROM:"), AuthUser: authed, TLS: secure}
 			say("250 ok")
 		case "RCPT":
-			msg.To = append(msg.To, addrArg(arg, "TO:"))
+			to := addrArg(arg, "TO:")
+			if slices.Contains(s.opt.Reject, to) {
+				say("550 5.1.1 recipient not served here")
+				continue
+			}
+			msg.To = append(msg.To, to)
 			say("250 ok")
 		case "DATA":
 			say("354 end with .")

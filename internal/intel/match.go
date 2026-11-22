@@ -255,6 +255,13 @@ func (ix *Index) lookupSlow(it Item) (int, string) {
 			return i, "name"
 		}
 	}
+	// A Java name keeps its line ("…kit21"); an index entry whose names carry
+	// no version ("Java SE Development Kit") is still the same app.
+	if alt := normalize(it.Name, false); alt != "" && alt != norm {
+		if i := ix.sameAppByName(ix.sameArch(ix.byName[alt], it.Name)); i >= 0 {
+			return i, "name"
+		}
+	}
 	return -1, ""
 }
 
@@ -404,17 +411,23 @@ var (
 // Java's version styles are versions too: "Java 8 Update 431 (64-bit)" →
 // "java8", "Eclipse Temurin JDK with Hotspot 21.0.5+11 (x64)" →
 // "eclipsetemurinjdkwithhotspot21", "… 8u432-b06 (x64)" → "…hotspot8".
-func Normalize(s string) string {
+func Normalize(s string) string { return normalize(s, true) }
+
+// normalize is Normalize; javaLine false drops a Java name's version
+// entirely instead of keeping its major (the lookup's fallback).
+func normalize(s string, javaLine bool) string {
 	s = strings.ToLower(s)
 	s = parenRe.ReplaceAllString(s, " ")
 	// Java's version styles only for Java names: "Update 2" or "1.2+3" in
 	// another app's name keep their old normal form (and match keys).
 	java := javaNameRe.MatchString(s)
-	if java {
+	if java && javaLine {
 		// Keep the major (the Java line) of "21.0.5+11" and of Oracle's
 		// plain "21.0.5": JDK 17 and JDK 21 are different apps.
 		s = javaBuildRe.ReplaceAllString(s, " $1 ")
 		s = javaDottedRe.ReplaceAllString(s, " $1 ")
+	} else if java {
+		s = javaBuildRe.ReplaceAllString(s, " ") // the whole "21.0.5+11", so "11" is not left behind
 	}
 	s = versionRe.ReplaceAllString(s, " ")
 	if java {

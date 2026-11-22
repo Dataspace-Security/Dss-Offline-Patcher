@@ -381,6 +381,7 @@ func (s *Server) sendChannel(ctx context.Context, set store.NotifySettings, ch s
 			return err
 		}
 		rcpts := e.To
+		var extra []string // optional: one the relay refuses does not fail the alert
 		if to != "" {
 			rcpts = []string{to}
 		} else if e.NotifyApprovers && a.Kind == store.EventDeploymentAwaitingApproval && a.ObjectType == "deployment" {
@@ -388,10 +389,15 @@ func (s *Server) sendChannel(ctx context.Context, set store.NotifySettings, ch s
 			if err != nil {
 				return err
 			}
-			rcpts = mergeAddrs(rcpts, approvers)
+			extra = mergeAddrs(rcpts, approvers)[len(rcpts):]
 		}
 		subject, body := alertMail(a, s.alertLink(set, a))
-		return m.send(rcpts, subject, body)
+		refused, err := m.sendWith(rcpts, extra, subject, body)
+		for _, r := range refused {
+			s.log.Warn("approver address refused by the relay; the alert went to the other recipients",
+				slog.String("address", r.addr), slog.String("err", r.err.Error()), slog.Int64("alert_id", a.ID))
+		}
+		return err
 	case store.ChannelSMS:
 		return s.sendSMS(ctx, set, a, to, sent)
 	case store.ChannelWebhook:
@@ -555,24 +561,48 @@ func messageID(from string, now time.Time) string {
 }
 
 func (m *mailer) send(to []string, subject, body string) error {
-	if len(to) == 0 {
-		return errors.New("no recipients")
+	_, err := m.sendWith(to, nil, subject, body)
+	return err
+}
+
+// refusedRcpt is an optional recipient the relay refused at RCPT TO.
+type refusedRcpt struct {
+	addr string
+	err  error
+}
+
+// sendWith sends one message to the required recipients to (any refusal
+// fails the send) and the optional ones extra (a refused one is skipped and
+// returned; the message still goes to the others).
+func (m *mailer) sendWith(to, extra []string, subject, body string) ([]refusedRcpt, error) {
+	if len(to)+len(extra) == 0 {
+		return nil, errors.New("no recipients")
 	}
 	from, err := mail.ParseAddress(m.from)
 	if err != nil {
-		return fmt.Errorf("from address %q: %w", m.from, err)
+		return nil, fmt.Errorf("from address %q: %w", m.from, err)
 	}
-	rcpts := make([]string, 0, len(to))
-	for _, t := range to {
+	type rcpt struct {
+		header, addr string
+		optional     bool
+	}
+	rcpts := make([]rcpt, 0, len(to)+len(extra))
+	for i, t := range append(append([]string{}, to...), extra...) {
 		a, err := mail.ParseAddress(t)
 		if err != nil {
-			return fmt.Errorf("recipient %q: %w", t, err)
+			if i >= len(to) {
+				continue // an optional address that does not parse is left out
+			}
+			return nil, fmt.Errorf("recipient %q: %w", t, err)
 		}
-		rcpts = append(rcpts, a.Address)
+		rcpts = append(rcpts, rcpt{header: t, addr: a.Address, optional: i >= len(to)})
+	}
+	if len(rcpts) == 0 {
+		return nil, errors.New("no valid recipients")
 	}
 	host, _, err := net.SplitHostPort(m.addr)
 	if err != nil {
-		return fmt.Errorf("relay address %q (want host:port): %w", m.addr, err)
+		return nil, fmt.Errorf("relay address %q (want host:port): %w", m.addr, err)
 	}
 	tc := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: m.roots}
 	dialer := &net.Dialer{Timeout: smtpTimeout}
@@ -585,66 +615,76 @@ func (m *mailer) send(to []string, subject, body string) error {
 		conn, err = dialer.Dial("tcp", m.addr)
 	}
 	if err != nil {
-		return fmt.Errorf("connect to %s: %w", m.addr, err)
+		return nil, fmt.Errorf("connect to %s: %w", m.addr, err)
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(deadline); err != nil {
-		return err
+		return nil, err
 	}
 	c, err := smtp.NewClient(conn, host)
 	if err != nil {
-		return fmt.Errorf("SMTP greeting from %s: %w", m.addr, err)
+		return nil, fmt.Errorf("SMTP greeting from %s: %w", m.addr, err)
 	}
 	defer c.Close()
 	secure := m.tlsMode == "implicit"
 	if !secure && m.tlsMode != "none" {
 		if ok, _ := c.Extension("STARTTLS"); ok {
 			if err := c.StartTLS(tc); err != nil {
-				return fmt.Errorf("STARTTLS: %w", err)
+				return nil, fmt.Errorf("STARTTLS: %w", err)
 			}
 			secure = true
 		} else if m.tlsMode == "starttls" || m.requireTLS {
-			return fmt.Errorf("the relay %s does not offer STARTTLS, and TLS is required", m.addr)
+			return nil, fmt.Errorf("the relay %s does not offer STARTTLS, and TLS is required", m.addr)
 		}
 	}
 	if m.requireTLS && !secure {
-		return errors.New("TLS is required but tls is \"none\"")
+		return nil, errors.New("TLS is required but tls is \"none\"")
 	}
 	if m.username != "" {
 		if !secure {
-			return errors.New("refusing to send the SMTP password without TLS (set tls to starttls or implicit)")
+			return nil, errors.New("refusing to send the SMTP password without TLS (set tls to starttls or implicit)")
 		}
 		ok, mechs := c.Extension("AUTH")
 		if !ok {
-			return fmt.Errorf("the relay %s does not offer SMTP AUTH, but a username is set", m.addr)
+			return nil, fmt.Errorf("the relay %s does not offer SMTP AUTH, but a username is set", m.addr)
 		}
 		auth, err := pickAuth(mechs, m.username, m.password, host)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := c.Auth(auth); err != nil {
-			return fmt.Errorf("SMTP AUTH as %s: %w", m.username, err)
+			return nil, fmt.Errorf("SMTP AUTH as %s: %w", m.username, err)
 		}
 	}
 	if err := c.Mail(from.Address); err != nil {
-		return fmt.Errorf("MAIL FROM %s: %w", from.Address, err)
+		return nil, fmt.Errorf("MAIL FROM %s: %w", from.Address, err)
 	}
+	var accepted []string
+	var refused []refusedRcpt
 	for _, r := range rcpts {
-		if err := c.Rcpt(r); err != nil {
-			return fmt.Errorf("RCPT TO %s: %w", r, err)
+		if err := c.Rcpt(r.addr); err != nil {
+			if !r.optional {
+				return refused, fmt.Errorf("RCPT TO %s: %w", r.addr, err)
+			}
+			refused = append(refused, refusedRcpt{r.addr, err})
+			continue
 		}
+		accepted = append(accepted, r.header)
+	}
+	if len(accepted) == 0 {
+		return refused, errors.New("the relay refused every recipient")
 	}
 	wc, err := c.Data()
 	if err != nil {
-		return fmt.Errorf("DATA: %w", err)
+		return refused, fmt.Errorf("DATA: %w", err)
 	}
-	if _, err := wc.Write(buildMessage(m.from, to, subject, body, time.Now())); err != nil {
-		return fmt.Errorf("DATA: %w", err)
+	if _, err := wc.Write(buildMessage(m.from, accepted, subject, body, time.Now())); err != nil {
+		return refused, fmt.Errorf("DATA: %w", err)
 	}
 	if err := wc.Close(); err != nil {
-		return fmt.Errorf("message refused: %w", err)
+		return refused, fmt.Errorf("message refused: %w", err)
 	}
-	return c.Quit()
+	return refused, c.Quit()
 }
 
 // pickAuth chooses PLAIN when offered, else LOGIN (Exchange).
@@ -756,6 +796,12 @@ func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a
 	urlT, err := template.New("url").Funcs(smsFuncs).Parse(g.URL)
 	if err != nil {
 		return fmt.Errorf("SMS gateway URL template: %w", err)
+	}
+	// Also checked on save; settings saved by an older build, or from
+	// pmserver.json, are checked here so a broken URL fails visibly
+	// instead of sending truncated or injected parameters.
+	if err := checkSMSURLTemplate(urlT); err != nil {
+		return fmt.Errorf("SMS gateway URL: %w", err)
 	}
 	bodyT, err := template.New("body").Funcs(smsFuncs).Parse(orDefault(g.BodyTemplate, DefaultSMSBody))
 	if err != nil {

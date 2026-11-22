@@ -313,3 +313,27 @@ func TestInstallerTech(t *testing.T) {
 		}
 	}
 }
+
+// Review fix: Java names keep their line (JDK 17 ≠ JDK 21), and an index
+// whose names carry no version (made by an older pmctl) still matches
+// through the versionless fallback; the fallback never turns a "+11" build
+// number into a Java line.
+func TestJavaLineAndVersionlessFallback(t *testing.T) {
+	jdk17 := Item{Kind: "product", ID: "{JDK17}", Name: "Java(TM) SE Development Kit 17.0.13 (64-bit)", Version: "17.0.13.0"}
+	lined := NewIndex(Doc{Apps: []App{
+		{ID: "Oracle.JDK.17", Name: "JDK 17", Version: "17.0.14", Names: []string{"javasedevelopmentkit17"}},
+		{ID: "Oracle.JDK.21", Name: "JDK 21", Version: "21.0.6", Names: []string{"javasedevelopmentkit21"}},
+	}})
+	if res := lined.Match(Endpoint{OS: "windows", Inventory: []Item{jdk17}}); len(res.Apps) != 1 || res.Apps[0].AppID != "Oracle.JDK.17" {
+		t.Fatalf("JDK 17 matched as %+v", res.Apps)
+	}
+	plain := NewIndex(Doc{Apps: []App{{ID: "Oracle.JDK.17", Name: "JDK 17", Version: "17.0.14", Names: []string{"javasedevelopmentkit"}}}})
+	if res := plain.Match(Endpoint{OS: "windows", Inventory: []Item{jdk17}}); len(res.Apps) != 1 || res.Apps[0].MatchedBy != "name" {
+		t.Fatalf("versionless index name: %+v unmatched=%d", res.Apps, res.Unmatched)
+	}
+	t11 := NewIndex(Doc{Apps: []App{{ID: "EclipseAdoptium.Temurin.11.JDK", Name: "Temurin 11", Version: "11.0.25", Names: []string{"eclipsetemurinjdkwithhotspot11"}}}})
+	t21 := Item{Kind: "product", ID: "{T21}", Name: "Eclipse Temurin JDK with Hotspot 21.0.5+11 (x64)", Version: "21.0.5.11"}
+	if res := t11.Match(Endpoint{OS: "windows", Inventory: []Item{t21}}); len(res.Apps)+len(res.CurrentApps) != 0 {
+		t.Fatalf("Temurin 21 matched the Temurin 11 entry: %+v %+v", res.Apps, res.CurrentApps)
+	}
+}

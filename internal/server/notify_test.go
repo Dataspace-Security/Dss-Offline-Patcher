@@ -722,3 +722,36 @@ func TestMergeApproverAddrs(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// Review fix: an approver address the relay refuses is skipped; the
+// configured recipients still get the alert, and the send succeeds.
+func TestOptionalRecipientRefused(t *testing.T) {
+	relay := smtptest.New(t, smtptest.Options{Reject: []string{"gone@elsewhere.example"}})
+	m := &mailer{addr: relay.Addr, from: "pm@bank.example"}
+	refused, err := m.sendWith([]string{"ops@bank.example"}, []string{"gone@elsewhere.example", "anna@bank.example"}, "subj", "body")
+	if err != nil || len(refused) != 1 || refused[0].addr != "gone@elsewhere.example" {
+		t.Fatalf("%v %+v", err, refused)
+	}
+	msgs := relay.Messages()
+	if len(msgs) != 1 || strings.Join(msgs[0].To, ",") != "ops@bank.example,anna@bank.example" || strings.Contains(msgs[0].Data, "gone@") {
+		t.Fatalf("%+v", msgs)
+	}
+	// A required recipient the relay refuses still fails the send.
+	if _, err := m.sendWith([]string{"gone@elsewhere.example"}, nil, "subj", "body"); err == nil || !strings.Contains(err.Error(), "RCPT TO") {
+		t.Fatalf("required refusal: %v", err)
+	}
+}
+
+// Review fix: a gateway URL saved before the urlquery check (or set in
+// pmserver.json) fails at send time with the fix, instead of sending a
+// broken request.
+func TestSMSURLCheckedAtSend(t *testing.T) {
+	hit := false
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	defer gw.Close()
+	err := sendSMSHTTP(context.Background(), &store.SMSHTTPGateway{URL: gw.URL + "/send?to={{.To}}&text={{urlquery .Message}}", Method: "GET"},
+		[]string{"+911234567890"}, store.Alert{Severity: "critical", Kind: "install_failed", Message: "a & b"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "urlquery") || hit {
+		t.Fatalf("err %v, gateway called %v", err, hit)
+	}
+}

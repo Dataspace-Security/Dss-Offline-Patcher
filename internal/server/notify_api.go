@@ -6,6 +6,7 @@ import (
 	"net/mail"
 	"net/url"
 	"strconv"
+	"text/template"
 	"time"
 
 	"offpatch/internal/store"
@@ -209,6 +210,13 @@ func (s *Server) notifyResponse(ctx context.Context) (notifySettingsResponse, er
 	}
 	if out.Warnings == nil {
 		out.Warnings = []string{}
+	}
+	if m := set.SMS; m != nil && m.HTTP != nil && m.HTTP.URL != "" {
+		if t, err := template.New("url").Funcs(smsFuncs).Parse(m.HTTP.URL); err == nil {
+			if err := checkSMSURLTemplate(t); err != nil {
+				out.Warnings = append(out.Warnings, "SMS gateway URL: "+err.Error()+"; SMS alerts fail until it is saved again")
+			}
+		}
 	}
 	for _, k := range store.OperationalEvents {
 		out.KnownEvents = append(out.KnownEvents, notifyEventInfo{Kind: k, Label: notifyEventLabels[k]})
