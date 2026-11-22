@@ -246,6 +246,7 @@ type Alert = { id: number; created_at: string; severity: "info" | "warning" | "c
 // isolated zone only, to notify.smtp {addr, from, to[]} and/or notify.webhook_url (JSON POST of the
 // Alert; header "Authorization: Bearer <notify.webhook_token>" when webhook_token is set).
 // Failed deliveries are retried at the next sweep (alert_sweep_interval).
+// Superseded by "v1.13 additions — alert notifications" (per-channel delivery, SMS, console settings).
 
 // AgentSetup gains: ca_certificate: string (PEM; "" in lab mode) — offer "Download ca.pem" and add `-ca` to commands when present.
 ```
@@ -435,6 +436,8 @@ revoke and exceptions to `admin`.
 | `POST /api/deployments/{id}/cancel` | user | Also from `pending_approval` (the creator may cancel their own). |
 | `GET /api/policy` | viewer | Gains `deployment_approvals: number`, and the network limits `max_downloads_total`, `max_downloads_per_site`, `site_max_downloads`, `download_rate_kbps`, `site_download_kbps` (0 = no limit / full speed). |
 
+**Prerequisite deployments.** Creating an install deployment of a package with `prerequisites` (a Windows cumulative update and its checkpoint) also creates one deployment per prerequisite KB. Each uses the approved `.msu` package for that KB (same architecture, same build preferred), with the same rings and settings, and `prereq_of` set to the parent. It is audited `deployment.created` with `details.prerequisite_of`; the parent gets a `deployment.prerequisites` event listing what was added or skipped and why. A prerequisite is skipped when it has no approved package, is already deployed to those machines, has an open rollback, or would break separation of duties. Approving or rejecting a prerequisite deployment directly returns 409. The approval that starts the parent starts it too, with the same approvers on record ("approved with d-…"). Rejecting or cancelling a waiting parent ends it. Once running, it is an ordinary deployment.
+
 `pmserver.json` → `deployment_approvals` (default **1**: creator + one approver, 1–5): different people who must approve each
 deployment and rollback. The count is fixed on the deployment when it is created
 (`approvals_required`); when the configured count is lowered, waiting deployments follow it at the next server start. Deadlines are absolute times; windows and assignments only apply once the
@@ -445,6 +448,8 @@ deployment is `active`.
 //   approvals: {by: string; at: string; reason: string}[]   // by = "user:<name>"
 //   approvals_required: number    // 0 = created before approvals existed
 //   rejected_by: string; rejected_at: string; activated_at: string
+//   prereq_of?: string             // installs a prerequisite (checkpoint) of that deployment
+//   prereq_deployments?: string[]  // on the parent: its prerequisite deployments
 // DeploymentState: "pending_approval" | "active" | "paused" | "completed" | "cancelled" | "rejected"
 // Summary.deployments gains pending_approval and rejected counts.
 ```
@@ -742,3 +747,69 @@ a reverse proxy that terminates TLS (Temps, nginx); see
 Client address on that listener (trusted proxy only): right-most `X-Forwarded-For` entry that is
 not a trusted proxy, else `X-Real-IP`, else the proxy. It keys the sign-in rate limit and appears
 in logs. The main listener never reads `X-Forwarded-*` / `X-Real-IP`.
+
+## v1.13 additions — alert notifications (e-mail, SMS, webhook)
+
+Super admin only (bank roles get 403). Runbook:
+[runbooks/10-alert-notifications.md](runbooks/10-alert-notifications.md).
+
+| Route | Role | Contract |
+|---|---|---|
+| `GET /api/notifications/settings` | super_admin | → `{source: "database"\|"config_file"\|"none", updated_by?, updated_at?, warnings[], default_console_url, known_events[{kind,label}], default_events[], secrets_storable, default_sms_body, settings}` |
+| `PUT /api/notifications/settings` | super_admin | `settings` → same as GET. Validated (400 with the reason); audited `notify.settings_changed` (non-secret settings + names of secrets changed). A stored secret is kept only while its destination is unchanged: changing `email.addr`/`username`/`ca_file`, `sms.http.url`/`auth_header`/`ca_file` or `webhook.url`/`ca_file` without entering the secret again is a 400. `password_file` / `auth_value_file` can be kept or cleared here but only set in pmserver.json. |
+| `POST /api/notifications/test` | super_admin | `{channel: "email"\|"sms"\|"webhook", to?}` → `{ok, channel, recipients[], error?}`: sends now through the **saved** settings (even when the channel is switched off) and returns the exact SMTP / gateway error; audited `notify.test_sent` |
+| `GET /api/notifications/deliveries?limit=` | super_admin | → `AlertDelivery[]` most recent first (default 200, max 1000; skipped deliveries are left out) |
+
+```ts
+type NotifySettings = {
+  console_url: string;            // base of links in e-mails ("" = https://<server_name>:<port>, else the agent URL)
+  min_severity: "info"|"warning"|"critical";   // e-mail and webhook default (default "warning")
+  events: string[];               // operational events that notify (default deployment_awaiting_approval, deployment_completed)
+  email?: { enabled, addr /* host:port */, from, to: string[], username, password? /* write-only */, password_set,
+            password_file, tls: ""|"starttls"|"implicit"|"none", require_tls, ca_file, min_severity };
+  sms?: { enabled, gateway: "http"|"email", recipients: string[], min_severity /* default critical */, include_events,
+          http?: { url, method, headers, auth_header, auth_value? /* write-only */, auth_value_set, auth_value_file,
+                   body_template, content_type, ca_file } };
+  webhook?: { enabled, url, token? /* write-only */, token_set, min_severity, ca_file };
+};
+type AlertDelivery = { alert_id, channel: "email"|"sms"|"webhook", status: "pending"|"delivered"|"skipped"|"failed",
+  attempts, last_error, last_attempt_at, next_attempt_at, delivered_at, kind, severity, message, alert_created_at };
+```
+
+- **Secrets are write-only.** GET returns `*_set: true`, never the value. On PUT an absent secret
+  keeps the stored one, `""` clears it. Stored secrets are AES-256-GCM encrypted with the MFA key
+  (`mfa_key_file`); `*_file` fields name files read at send time instead.
+- **Source.** With nothing saved in the database, the `pmserver.json` `notify` block applies
+  (`source: "config_file"`); the first save in the console copies it (with its secrets) into the
+  database, which then wins over the file.
+- **Delivery per channel** (table `alert_deliveries`): a failing channel never blocks another one;
+  retry back-off 30 s, doubling, at most 1 h; after 10 attempts the channel gives up on the alert
+  (`failed`) and raises one critical `notify_failed` alert (object = channel) until the channel
+  works again (then it closes itself). `notify_failed` is never sent through the channel it is
+  about. `alerts.delivered` is set when every enabled channel delivered, skipped or gave up.
+- **What notifies.** Operational events notify only when listed in `events` (SMS only with
+  `include_events`), whatever the channel's minimum severity; every other alert notifies at or
+  above the channel's `min_severity`.
+- **New alert kinds.** `deployment_activated` (names the approvers), `deployment_completed`
+  (verified / failed / restart-pending counts), `bundle_received` (intake accepted a bundle):
+  info, recorded already closed (`acknowledged_by` / `resolved_by` `system:notify`), so they never
+  sit in `GET /api/alerts?open=1`. `deployment_awaiting_approval` (existing) is the
+  "pending approval" event. `notify_failed` (critical).
+- **SMS text** `[DSS Patcher CRITICAL] <kind>: <message>`, cut to 160 characters. HTTP gateway: one
+  request per recipient; `url` and `body_template` are Go templates with `{{.To}} {{.Message}}
+  {{.Severity}} {{.Kind}}` and the functions `json` and `urlquery`; default body
+  `{"to":{{json .To}},"message":{{json .Message}}}`. No proxy, no redirects; errors name host and
+  path only.
+
+## v1.14 additions — accountability, endpoint patch history, restart-pending (bank feedback 2026-11)
+
+| Endpoint | Role | Notes |
+|---|---|---|
+| `GET /api/reports/deployments` | viewer | Every deployment, newest first: package (title, KB, severity), `created_by`/`created_at` (who pushed it), `approvals[]` (`by`, `reason` = the approver's comment, `at`), `package_approvals[]` (who approved the package into the repository, with comment), `activated_at`, `rejected_by`/`rejected_at`/`reject_reason`, and outcome counts (`targets`, `verified`, `failed`, `pending_reboot`, `in_progress`). |
+| `GET /api/reports/deployments.csv` | viewer | The same as CSV. Audited as `report.exported` (`deployments.csv`). |
+| `GET /api/endpoints/{id}/history` | viewer | Every deployment that targeted the endpoint, newest first: package, result on this machine (`state`, `detail`, `exit_code`, `attempts`), `installed_at` / `verified_at`, who pushed and approved it (with comments), `ring` (rollout stage, 0-based), and `timeline[]` of state changes read from the audit trail (kept for the audit retention period); entries with `event` set are notes, not states (health check, busy installer, install not yet confirmed by inventory). 404 for an unknown endpoint. |
+| `GET /api/endpoints/{id}/history.csv` | viewer | The same as CSV. Audited as `report.exported` (object: the endpoint). |
+
+Changed:
+- `GET /api/reports/targets.csv` appends `deployment_created_by, deployment_approved_by, deployment_approval_comments` (existing columns unchanged; `approved_by` is the **package** approvers).
+- `GET /api/reports/compliance` packages gain `pending_restart`: of `outstanding`, machines whose target is `pending_reboot` (installed, waiting for a restart; `installed` — waiting for the inventory to confirm it — still counts as in progress). `compliance.csv` appends `installed_pending_restart`; the PDF gains a *Restart* column and a *Deployment accountability* section.

@@ -5,6 +5,7 @@ import { paths } from "../paths";
 import { useCan } from "../auth";
 import { AgentSetupGuide } from "../components/AgentSetup";
 import { usedPct } from "../components/Hardware";
+import { windowsRelease } from "../components/dashboard/model";
 import { CopyBox, Empty, ErrorBanner, Modal, PageHeader, Pill, RelTime, Time } from "../components/ui";
 import type { Endpoint, EndpointStatus, EnrollmentToken } from "../types";
 import { fmtBytes, relTime, splitList, useLoad, useNow } from "../util";
@@ -16,6 +17,8 @@ const STATUSES: EndpointStatus[] = [
 
 /** Site filter value for endpoints without a site. */
 const NO_SITE = "(none)";
+/** Filter value for an empty agent version / criticality. */
+const UNKNOWN = "unknown";
 
 export default function Endpoints() {
   const canEdit = useCan("user");
@@ -24,6 +27,9 @@ export default function Endpoints() {
   const outdatedOnly = sp.get("outdated") === "1";
   const groupFilter = sp.get("group") ?? "";
   const siteFilter = sp.get("site") ?? "";
+  const osFilter = sp.get("os") ?? "";
+  const agentFilter = sp.get("agent") ?? "";
+  const critFilter = sp.get("crit") ?? "";
   const [q, setQ] = useState("");
   const [showToken, setShowToken] = useState(sp.get("enroll") === "1");
   const [showRetired, setShowRetired] = useState(false);
@@ -43,14 +49,20 @@ export default function Endpoints() {
       .filter((e) => !outdatedOnly || missingTotal(e) > 0)
       .filter((e) => !groupFilter || (e.groups ?? []).includes(groupFilter))
       .filter((e) => !siteFilter || (siteFilter === NO_SITE ? !e.site : e.site === siteFilter))
+      .filter((e) => !osFilter || windowsRelease(e) === osFilter)
+      .filter((e) => !agentFilter || (e.agent_version || UNKNOWN) === agentFilter)
+      .filter((e) => !critFilter || (e.criticality || UNKNOWN) === critFilter)
       .filter((e) => !needle || [e.hostname, e.site, e.owner, ...(e.groups ?? [])].join(" ").toLowerCase().includes(needle))
       .sort((a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || a.hostname.localeCompare(b.hostname));
-  }, [data, q, statusFilter.join(","), includeRetired, outdatedOnly, groupFilter, siteFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, q, statusFilter.join(","), includeRetired, outdatedOnly, groupFilter, siteFilter, osFilter, agentFilter, critFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const live = (data ?? []).filter((e) => e.status !== "retired");
   const groupOptions = [...new Set(live.flatMap((e) => e.groups ?? []))].sort();
   const siteOptions = [...new Set(live.map((e) => e.site).filter(Boolean))].sort();
   const hasNoSite = live.some((e) => !e.site);
+  const osOptions = [...new Set(live.map((e) => windowsRelease(e)))].sort();
+  const agentOptions = [...new Set(live.map((e) => e.agent_version || UNKNOWN))].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const critOptions = [...new Set(live.map((e) => e.criticality || UNKNOWN))].sort();
   // Names already in use (retired machines too): offered when enrolling, so a new PC joins an existing group.
   const knownGroups = [...new Set((data ?? []).flatMap((e) => e.groups ?? []))].filter((g) => g !== "all").sort();
   const groupCounts: Record<string, number> = {};
@@ -68,12 +80,17 @@ export default function Endpoints() {
   const outdatedCount = (data ?? []).filter((e) => e.status !== "retired" && missingTotal(e) > 0).length;
 
   // Keep the other filters when one changes.
-  const setFilters = (status: string[], outdated: boolean, group = groupFilter, site = siteFilter) => {
+  const setFilters = (status: string[], outdated: boolean, group = groupFilter, site = siteFilter,
+                      more: { os?: string; agent?: string; crit?: string } = {}) => {
     const next: Record<string, string> = {};
     if (status.length) next.status = status.join(",");
     if (outdated) next.outdated = "1";
     if (group) next.group = group;
     if (site) next.site = site;
+    const os = more.os ?? osFilter, agent = more.agent ?? agentFilter, crit = more.crit ?? critFilter;
+    if (os) next.os = os;
+    if (agent) next.agent = agent;
+    if (crit) next.crit = crit;
     setSp(next);
   };
 
@@ -119,7 +136,19 @@ export default function Endpoints() {
           {siteOptions.map((s) => <option key={s} value={s}>Site: {s}</option>)}
           {hasNoSite && <option value={NO_SITE}>No site</option>}
         </select>
-        {(statusFilter.length > 0 || outdatedOnly || groupFilter || siteFilter) && <button className="btn btn-sm" onClick={() => setSp({})}>Clear</button>}
+        <select className="chip-select" aria-label="Operating system" value={osFilter} onChange={(e) => setFilters(statusFilter, outdatedOnly, groupFilter, siteFilter, { os: e.target.value })}>
+          <option value="">All OS versions</option>
+          {osOptions.map((o) => <option key={o} value={o}>OS: {o}</option>)}
+        </select>
+        <select className="chip-select" aria-label="Agent version" value={agentFilter} onChange={(e) => setFilters(statusFilter, outdatedOnly, groupFilter, siteFilter, { agent: e.target.value })}>
+          <option value="">All agent versions</option>
+          {agentOptions.map((o) => <option key={o} value={o}>Agent: {o}</option>)}
+        </select>
+        <select className="chip-select" aria-label="Criticality" value={critFilter} onChange={(e) => setFilters(statusFilter, outdatedOnly, groupFilter, siteFilter, { crit: e.target.value })}>
+          <option value="">All criticality</option>
+          {critOptions.map((o) => <option key={o} value={o}>Criticality: {o}</option>)}
+        </select>
+        {(statusFilter.length > 0 || outdatedOnly || groupFilter || siteFilter || osFilter || agentFilter || critFilter) && <button className="btn btn-sm" onClick={() => setSp({})}>Clear</button>}
         <span className="spacer" />
         <label className="check small">
           <input type="checkbox" checked={includeRetired} disabled={statusFilter.includes("retired")}

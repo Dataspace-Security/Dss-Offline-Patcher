@@ -84,3 +84,42 @@ func cbsLogPathFor() string {
 	}
 	return p
 }
+
+// wusaLogHeader labels the wusa event-log excerpt in a failure detail.
+const wusaLogHeader = "\nwusa log:\n"
+
+// wusaEventTail extracts the event descriptions from `wevtutil qe /f:text`
+// output (newest first, as queried with /rd:true): at most 2, within 250
+// bytes, so the CBS.log tail still fits the 2000-character detail.
+func wusaEventTail(text string) string {
+	var descs []string
+	var cur []string
+	in := false
+	flush := func() {
+		if d := strings.Join(strings.Fields(strings.Join(cur, " ")), " "); d != "" {
+			descs = append(descs, d)
+		}
+		cur, in = nil, false
+	}
+	for _, l := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(t, "Event["):
+			flush()
+		case strings.HasPrefix(t, "Description:"):
+			in = true
+			cur = append(cur, strings.TrimSpace(strings.TrimPrefix(t, "Description:")))
+		case in:
+			cur = append(cur, t)
+		}
+	}
+	flush()
+	if len(descs) > 2 {
+		descs = descs[:2]
+	}
+	out := strings.Join(descs, "\n")
+	if len(out) > 250 {
+		out = strings.ToValidUTF8(out[:247], "") + "..."
+	}
+	return out
+}

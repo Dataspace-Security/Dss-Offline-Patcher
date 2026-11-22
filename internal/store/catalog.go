@@ -203,7 +203,9 @@ func (s *Store) IngestBundle(ctx context.Context, in Intake) (Bundle, error) {
 				return err
 			}
 		}
-		return nil
+		return s.addEvent(tx, EventBundleReceived, "bundle", m.BundleID,
+			fmt.Sprintf("bundle %s from %s (sequence %d) received: %d package(s) in quarantine waiting for review", m.BundleID, m.Source, m.Sequence, len(newPkgs)+len(again)),
+			map[string]any{"filename": b.Filename, "file_sha256": b.FileSHA256, "packages": len(newPkgs) + len(again)})
 	})
 	return b, err
 }

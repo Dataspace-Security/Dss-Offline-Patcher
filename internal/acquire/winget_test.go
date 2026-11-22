@@ -186,3 +186,43 @@ func TestFetchWingetManifest(t *testing.T) {
 		t.Fatalf("url: %s", got)
 	}
 }
+
+// B2 (Notion): MinimumOSVersion becomes the package's minimum Windows build.
+func TestWingetMinimumOSVersion(t *testing.T) {
+	m, err := ParseWingetManifest([]byte(`PackageIdentifier: Notion.Notion
+PackageVersion: 4.2.0
+MinimumOSVersion: 10.0.17763.0
+Installers:
+- Architecture: x64
+  InstallerType: msix
+  InstallerUrl: https://example.com/a.msix
+  InstallerSha256: ` + strings.Repeat("a", 64) + `
+  MinimumOSVersion: 10.0.19041.0
+- Architecture: arm64
+  InstallerType: exe
+  InstallerUrl: https://example.com/b.exe
+  InstallerSha256: ` + strings.Repeat("b", 64) + `
+Dependencies:
+  PackageDependencies:
+  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+ManifestType: installer
+ManifestVersion: 1.6.0
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := m.Installers[1].PackageDependencies; len(d) != 1 || d[0] != "Microsoft.VCRedist.2015+.x64" {
+		t.Errorf("dependencies: %v", d)
+	}
+	if got := m.Installers[0].MinBuild(); got != 19041 {
+		t.Errorf("per-installer: %d", got)
+	}
+	if got := m.Installers[1].MinBuild(); got != 17763 {
+		t.Errorf("manifest default: %d", got)
+	}
+	for v, want := range map[string]int{"": 0, "10.0.0.0": 0, "10.0.10240.0": 0, "6.1.7601": 0, "10.0.x": 0, "10.0.22000": 22000} {
+		if got := (WingetInstaller{MinimumOSVersion: v}).MinBuild(); got != want {
+			t.Errorf("MinBuild(%q) = %d, want %d", v, got, want)
+		}
+	}
+}

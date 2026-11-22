@@ -258,6 +258,8 @@ a.brand:hover { text-decoration: none; color: var(--nav-text-strong); }
 .approval-box .form-actions { margin-top: 8px; }
 .approval-rejected { border-color: var(--red-bd); background: var(--red-bg); }
 .approval-rejected h2 { color: var(--red); }
+.approval-done { border-color: var(--green-bd); background: var(--green-bg); }
+.approval-done h2 { color: var(--green); }
 .temp-password { font-size: 18px; letter-spacing: .05em; }
 .content { padding: 24px 28px 48px; max-width: 1600px; width: 100%; }
 
@@ -514,6 +516,14 @@ a.tile:hover, button.tile:hover { text-decoration: none; color: var(--text); box
 
 /* Split / panel (side drawer) */
 .split { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; align-items: start; }
+/* The list beside an open panel never runs under it: it may not grow past its grid column and
+   scrolls sideways inside it instead. Its header row cannot stick to the page from inside a
+   scroll box, so it stays in place; the panel sits above any sticky header that remains. */
+.split > .split-main { min-width: 0; overflow-x: auto; }
+.split > .split-main .table th { position: static; }
+.split > .split-main .table td:first-child { min-width: 190px; }
+.split > .panel { z-index: calc(var(--z-sticky) + 1); }
+.table td .mono, .table .cell-sub { overflow-wrap: anywhere; }
 .panel {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px 18px; box-shadow: var(--shadow-md);
   position: sticky; top: calc(var(--topbar-h) + 14px); max-height: calc(100vh - var(--topbar-h) - 28px); overflow: auto;
@@ -521,6 +531,7 @@ a.tile:hover, button.tile:hover { text-decoration: none; color: var(--text); box
 }
 @keyframes panel-in { from { opacity: 0; transform: translateX(8px); } }
 .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.panel-head > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .panel-title { font-weight: 650; font-size: 15.5px; margin-bottom: 2px; letter-spacing: -.005em; }
 .panel-actions { display: flex; align-items: center; gap: 6px; padding: 9px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); margin-bottom: 4px; flex-wrap: wrap; }
 .panel-foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; }
@@ -875,3 +886,23 @@ ul.plain li { padding: 2px 0; }
   .report-table td, .report-table th { padding: 3px 5px; font-size: 10px; }
   .hint { color: #555; }
 }
+
+/* Settings → Notifications: test-send row and exact error text. */
+.notify-test { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--divider); display: flex; flex-direction: column; gap: 8px; }
+.notify-test-row { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.notify-test-row input { max-width: 280px; }
+.notify-test .banner { margin-bottom: 0; }
+.notify-error { white-space: pre-wrap; word-break: break-word; }
+.notify-file { display: flex; gap: 8px; align-items: center; }
+.notify-file input { flex: 1; min-width: 0; }
+
+/* Sortable table headers (components/sortable.tsx) */
+.table th.sortable { cursor: pointer; user-select: none; }
+.table th.sortable:hover { color: var(--text); }
+.table th.sortable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.table th.sortable::after { content: "↕"; margin-left: 4px; opacity: .35; font-size: 10px; }
+.table th.sorted-asc::after { content: "▲"; opacity: .9; }
+.table th.sorted-desc::after { content: "▼"; opacity: .9; }
+.history-timeline { margin: 6px 0 0; padding-left: 18px; }
+.history-timeline li { margin-bottom: 3px; }
+.table-scroll > .table th { position: static; }

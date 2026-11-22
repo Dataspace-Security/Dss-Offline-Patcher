@@ -152,6 +152,7 @@ func oracleLatestSHA256(ctx context.Context, hc *http.Client, u string) (string,
 
 // oracleUnavailable is the error when every Oracle location answered 404.
 func oracleUnavailable(urls []string) error {
-	return unsupported("Oracle no longer offers this JDK update for direct download (not under the No-Fee Terms): HTTP 404 at %s. Oracle keeps only the current update of a JDK release under /latest/ and moves older updates to /archive/; an update in neither place is not available under the Oracle No-Fee Terms (Oracle JDK 21 from 21.0.13, for example, is under the OTN license and needs an Oracle account to download). Import the newest no-fee version, or an OpenJDK build (Eclipse Temurin, Microsoft Build of OpenJDK), instead",
+	// The advice comes first: the console shows the first 200 characters.
+	return unsupported("Oracle no longer offers this JDK update for direct download (not under the No-Fee Terms). Use Eclipse Temurin or Microsoft Build of OpenJDK instead, or import the newest no-fee Oracle version. HTTP 404 at %s. Oracle keeps only the current update of a JDK release under /latest/ and moves older updates to /archive/; an update in neither place is not available under the Oracle No-Fee Terms (Oracle JDK 21 from 21.0.13, for example, is under the OTN license and needs an Oracle account to download)",
 		strings.Join(urls, " and "))
 }

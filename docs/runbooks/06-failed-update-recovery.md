@@ -51,7 +51,7 @@ lifecycle export afterwards.
 
 | Platform | Copy |
 |---|---|
-| Windows | `C:\ProgramData\offpatch\agent.log`, `C:\ProgramData\offpatch\logs\*.log` (MSI verbose logs), `C:\Windows\Logs\CBS\CBS.log`, Setup and System event logs (`wevtutil epl Setup setup.evtx`, `wevtutil epl System system.evtx`), application logs |
+| Windows | `C:\ProgramData\offpatch\agent.log`, `C:\ProgramData\offpatch\logs\*.log` (MSI verbose logs), `C:\ProgramData\offpatch\logs\*-wusa-*.evtx` (wusa event log per `.msu` install; open with `wevtutil qe <file> /lf:true /f:text`), `C:\Windows\Logs\CBS\CBS.log`, Setup and System event logs (`wevtutil epl Setup setup.evtx`, `wevtutil epl System system.evtx`), application logs |
 | Linux | `journalctl -u offpatch-agent`, `/var/log/dpkg.log` and `/var/log/apt/` or `/var/log/dnf.rpm.log`, application logs |
 | macOS | `/Library/Application Support/offpatch/agent.log`, `/var/log/install.log` |
 

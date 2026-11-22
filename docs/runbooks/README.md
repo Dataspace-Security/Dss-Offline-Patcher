@@ -16,6 +16,8 @@ and the evidence to keep. Day-to-day console work and troubleshooting are in the
 | 07 | [Audit verification and evidence](07-audit-verification-and-evidence.md) | Isolated + auditor workstation | Viewer, auditor | Monthly; before audits |
 | 08 | [Agent upgrade](08-agent-upgrade.md) | All | Acquisition operator, super admin (vendor), bank admins | Per agent release |
 | 09 | [Endpoint onboarding and offboarding](09-endpoint-onboarding-and-offboarding.md) | Isolated + endpoints | Bank user (console role `user`), endpoint support | Ongoing |
+| 10 | [Alert notifications (e-mail and SMS)](10-alert-notifications.md) | Isolated | Super admin (vendor), bank mail / SMS gateway owners, bank sign-off | Setup once; re-test after relay or gateway changes |
+| 11 | [Validating the Windows update fixes on test VMs](11-windows-update-fix-validation.md) | Isolated (test) | Vendor engineer, bank patch owner | Before each release that changes the agent's install path |
 
 ## Command reference (as implemented)
 

@@ -125,7 +125,7 @@ export default function Catalog({ agents = false }: { agents?: boolean }) {
                 <tr>
                   <th>Title</th><th>KB / Product</th><th>Severity</th><th>Kind</th>{!packageId && <th>Size</th>}<th>State</th>
                   <th className="num" title="Endpoints whose inventory shows they still need this patch">Needed</th>
-                  <th className="num" title="Inventory already shows it (or a newer version / superseding KB)">Up to date</th>
+                  {!packageId && <th className="num" title="Inventory already shows it (or a newer version / superseding KB)">Up to date</th>}
                   <th className="num" title="Targets in an active or paused deployment that are not finished">Deploying</th>
                   <th className="num" title="Installed by DSS Patcher and confirmed by inventory">Verified</th>
                   <th className="num" title="Failed or lost after install">Failed</th>
@@ -153,7 +153,7 @@ export default function Catalog({ agents = false }: { agents?: boolean }) {
                       )}
                     </td>
                     <td className="num"><FleetNum n={num(p.package_id, (f) => f.needed)} tone="amber" /></td>
-                    <td className="num"><FleetNum n={num(p.package_id, (f) => f.up_to_date)} /></td>
+                    {!packageId && <td className="num"><FleetNum n={num(p.package_id, (f) => f.up_to_date)} /></td>}
                     <td className="num">
                       {fleetOf(p.package_id)?.active_deployment_id ? (
                         <Link to={`/deployments/${enc(fleetOf(p.package_id)!.active_deployment_id)}`} onClick={(e) => e.stopPropagation()}
@@ -300,6 +300,12 @@ function PackagePanel({ id, onClose, onChanged }: { id: string; onClose: () => v
                   <div key={l} className="fleet-cell"><div className={`n ${n && t ? `text-${t}` : ""}`}>{n ?? 0}</div><div className="l">{l}</div></div>
                 ))}
               </div>
+              {(need.needs_newer_windows ?? 0) > 0 && (
+                <div className="banner banner-warn small">
+                  <b>{need.needs_newer_windows}</b> endpoint{need.needs_newer_windows === 1 ? " has" : "s have"} this app but run{need.needs_newer_windows === 1 ? "s" : ""} a Windows build older than this version needs
+                  (build {p.applicability?.min_build}+). They keep their current version until Windows is upgraded.
+                </div>
+              )}
               {(need.exception ?? 0) > 0 && <div className="hint">{need.exception} active exception{need.exception === 1 ? "" : "s"}.</div>}
               {need.active_deployment_id && (
                 <div className="hint">Deploying in <Link to={`/deployments/${enc(need.active_deployment_id)}`}><Mono>{need.active_deployment_id}</Mono></Link>.</div>

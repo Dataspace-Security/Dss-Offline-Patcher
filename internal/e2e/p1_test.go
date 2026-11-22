@@ -94,7 +94,8 @@ func TestHonestStatusAndImportResults(t *testing.T) {
 	e.dropStatus(acqstatus.Report{Source: "acq-zone-1", Host: "acq01", StartedAt: now.Format(time.RFC3339), FinishedAt: now.Add(time.Second).Format(time.RFC3339),
 		Outcome: "partial", Failures: map[string]string{}, Feeds: []acqstatus.Feed{{Type: "request", Name: req.RequestID, Status: "failed"}},
 		Items: []acqstatus.ItemResult{{RequestID: req.RequestID, Kind: "app", Key: "Google.Chrome", Version: req.Apps[0].Version,
-			Result: acqstatus.ItemUnsupported, Reason: "no MSI installer for x64"}}}, nil)
+			// (Not "no MSI installer for …": liveRef hides those as stale since EXE support.)
+			Result: acqstatus.ItemUnsupported, Reason: "the winget installer URL is not HTTPS"}}}, nil)
 	type ref struct {
 		Status string `json:"status"`
 		Reason string `json:"reason"`
@@ -106,7 +107,7 @@ func TestHonestStatusAndImportResults(t *testing.T) {
 		} `json:"apps"`
 	}
 	if c := e.api("GET", "/api/endpoints/"+behind.id+"/updates", tokViewer, nil, &up); c != 200 || len(up.Apps) != 1 || up.Apps[0].Requested == nil ||
-		up.Apps[0].Requested.Status != "unsupported" || up.Apps[0].Requested.Reason != "no MSI installer for x64" {
+		up.Apps[0].Requested.Status != "unsupported" || up.Apps[0].Requested.Reason != "the winget installer URL is not HTTPS" {
 		t.Errorf("endpoint update row: %d %+v", c, up)
 	}
 	var fleet struct {
@@ -119,7 +120,7 @@ func TestHonestStatusAndImportResults(t *testing.T) {
 	found := false
 	for _, u := range fleet.Updates {
 		if u.Key == "Google.Chrome" {
-			found = u.Requested != nil && u.Requested.Status == "unsupported" && u.Requested.Reason == "no MSI installer for x64"
+			found = u.Requested != nil && u.Requested.Status == "unsupported" && u.Requested.Reason == "the winget installer URL is not HTTPS"
 		}
 	}
 	if !found {

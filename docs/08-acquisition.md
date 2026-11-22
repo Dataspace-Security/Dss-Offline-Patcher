@@ -524,6 +524,8 @@ The file contains no host names or endpoint ids. It carries only the ids, versio
 }
 ```
 
+`installed[].installer` (optional): how that copy was installed. Values: `msi`, `inno`, `exe` (another machine-wide EXE), `user` (per-user) or `msix`. When every entry agrees, pmctl tries the winget installer of that technology first, so the update replaces the installed copy. Otherwise it uses the usual MSI → EXE → MSIX → per-user → portable order. The server writes this field only once every acquisition zone's latest status report lists `"capabilities": ["installer_hint"]`. pmctl decodes requests strictly, so an older pmctl would refuse a request that carries it.
+
 `acquire.json` keys:
 - `"requests"`: the directory, relative to the config file.
 - `"winget_manifests_url"`: optional. Defaults to `https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests`; set it to point at an internal mirror.

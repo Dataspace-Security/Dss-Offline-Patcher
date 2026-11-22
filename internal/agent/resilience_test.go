@@ -351,9 +351,10 @@ type slowFake struct{ *fakePlat }
 func (slowFake) slowInventory() {}
 
 type recorder struct {
-	mu    sync.Mutex
-	paths []string
-	inv   [][]store.InventoryItem
+	mu     sync.Mutex
+	paths  []string
+	inv    [][]store.InventoryItem
+	reboot []bool // RebootPending of each check-in
 }
 
 func (rc *recorder) server(t *testing.T) *httptest.Server {
@@ -365,6 +366,7 @@ func (rc *recorder) server(t *testing.T) *httptest.Server {
 			var req store.CheckinRequest
 			json.NewDecoder(r.Body).Decode(&req)
 			rc.inv = append(rc.inv, req.Inventory)
+			rc.reboot = append(rc.reboot, req.RebootPending)
 		}
 		w.Write([]byte(`{}`))
 	}))

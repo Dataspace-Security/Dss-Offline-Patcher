@@ -219,6 +219,12 @@ var commonLibrary = []string{
 	"Malwarebytes.Malwarebytes",
 	"Yubico.YubikeyManager",
 	"Yubico.Authenticator",
+	// OpenSSL for Windows (Shining Light Productions), checked in winget-pkgs
+	// 2026-11-22: Light and full (Dev) builds (3.6 ended at 3.6.2, then 4.x)
+	// and the 3.5 LTS line (B2). MSI and Inno Setup installers.
+	"ShiningLight.OpenSSL.Light",
+	"ShiningLight.OpenSSL.Dev",
+	"ShiningLight.OpenSSL.LTS.Light",
 	// Utilities
 	"voidtools.Everything",
 	"WinDirStat.WinDirStat",

@@ -32,6 +32,17 @@ func TestClassifyInstall(t *testing.T) {
 		{"msi", 1638, "failed", "another version"},
 		{"msi", 1603, "failed", "exit code 1603 (0x00000643)"},
 		{"msu", hr(0x80070005), "failed", "0x80070005"},
+		// Servicing errors with an actionable cause (B3).
+		{"msu", hr(0x80070BC9), "deferred", restartFirst},
+		{"msi", hr(0x80070BC9), "failed", "exit code"},
+		{"msu", hr(0x80070422), "failed", "Windows Update service (wuauserv) is disabled"},
+		{"msu", hr(0x8024200D), "failed", "checkpoint or baseline"},
+		{"msu", hr(0x800F0823), "failed", "servicing stack update"},
+		{"msu", hr(0x800F081F), "failed", "RestoreHealth"},
+		{"msu", hr(0x800F0831), "failed", "checkpoint"},
+		{"msu", hr(0x80073712), "failed", "component store is corrupt"},
+		{"msu", hr(0x800F0922), "failed", "System Reserved"},
+		{"msu", hr(0x80070070), "failed", "disk space"},
 	}
 	for _, c := range cases {
 		r := classifyInstall(c.kind, c.code)

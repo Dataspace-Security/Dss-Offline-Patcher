@@ -85,7 +85,7 @@ func (r *requestRun) fetchWingetExe(a acqrequest.App, arch string, m *acquire.Wi
 	}
 	_, err = acquire.FetchURL(r.ctx, acquire.FetchURLOptions{URL: in.URL, SHA256: got.sha256, FileName: filepath.Base(got.path), PackageID: wingetPackageID(a.WingetID, a.Version, arch),
 		Title: title + " " + ver, Vendor: pub, Kind: manifest.KindExe, PackageName: name, OS: "windows",
-		Version: ver, Severity: "important", ReleaseDate: rel, Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc, Exe: ex, FromZip: got.zip,
+		Version: ver, Severity: "important", ReleaseDate: rel, Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc, MinBuild: in.MinBuild(), Exe: ex, FromZip: got.zip,
 		Archive:  got.archive,
 		Verified: "sha256(winget manifest " + murl + ")" + zipVerified(got.zip, got.archive) + "+authenticode(" + signer + ")", VendorSignature: &vs,
 		VerifyPayload: func(string) error {

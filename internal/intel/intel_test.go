@@ -228,6 +228,16 @@ func TestNormalize(t *testing.T) {
 		"Notepad++ v8.6.4 64-bit":       "notepad",
 		"Microsoft Visual C++ 2013 x64": "microsoftvisualc2013",
 		"googlechrome测试版":               "googlechrome测试版",
+		// Java's version styles (B2): every release keeps the same name.
+		"Java 8 Update 431 (64-bit)":                       "java8",
+		"Java 8 Update 471":                                "java8",
+		"Eclipse Temurin JDK with Hotspot 21.0.5+11 (x64)": "eclipsetemurinjdkwithhotspot21",
+		"Eclipse Temurin JDK with Hotspot 21.0.12+7 (x64)": "eclipsetemurinjdkwithhotspot21",
+		"Eclipse Temurin JDK with Hotspot 17.0.12+7 (x64)": "eclipsetemurinjdkwithhotspot17", // another Java line
+		"Eclipse Temurin JRE with Hotspot 8u432-b06 (x64)": "eclipsetemurinjrewithhotspot8",
+		"Eclipse Temurin JRE with Hotspot 8u442-b06 (x64)": "eclipsetemurinjrewithhotspot8",
+		"Java(TM) SE Development Kit 21.0.5 (64-bit)":      "javasedevelopmentkit",
+		"Windows Update Assistant":                         "windowsupdateassistant",
 	} {
 		if got := Normalize(in); got != want {
 			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
@@ -277,5 +287,24 @@ func TestOSSupport(t *testing.T) {
 	}
 	if got, _ := ix.OSSupport(Endpoint{OS: "linux", Build: 22000, Arch: "x64"}); got != "" {
 		t.Errorf("linux: %q", got)
+	}
+}
+
+func TestInstallerTech(t *testing.T) {
+	for _, c := range []struct {
+		it   Item
+		want string
+	}{
+		{Item{Kind: "product", ID: "{23170F69-40C1-2702-2603-000001000000}"}, TechMSI},
+		{Item{Kind: "product", ID: "OpenSSL (64-bit)_is1"}, TechInno},
+		{Item{Kind: "product", ID: "TeamViewer"}, TechEXE},
+		{Item{Kind: "product", ID: "Notion", Scope: "user"}, TechUser},
+		{Item{Kind: "product", ID: "{11111111-2222-3333-4444-555555555555}", Scope: "user"}, TechUser},
+		{Item{Kind: "appx", ID: "Notion.Notion_abc"}, TechMSIX},
+		{Item{Kind: "kb", ID: "KB5001"}, ""},
+	} {
+		if got := InstallerTech(c.it); got != c.want {
+			t.Errorf("InstallerTech(%+v) = %q, want %q", c.it, got, c.want)
+		}
 	}
 }

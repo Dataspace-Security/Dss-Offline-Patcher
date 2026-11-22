@@ -241,7 +241,7 @@ func quietUninstall(cmdline, system32 string) (exe string, argv []string, err er
 	}
 	if !strings.HasSuffix(base, ".exe") {
 		if base == "msiexec" {
-			return filepath.Join(system32, "msiexec.exe"), argv, nil
+			return winJoin(system32, "msiexec.exe"), argv, nil
 		}
 		if !strings.HasPrefix(s, `"`) && strings.Contains(strings.ToLower(s), ".exe") {
 			return "", nil, errors.New("QuietUninstallString has an unquoted program path with spaces (ambiguous)")
@@ -249,7 +249,7 @@ func quietUninstall(cmdline, system32 string) (exe string, argv []string, err er
 		return "", nil, fmt.Errorf("QuietUninstallString program %q is not an .exe", prog)
 	}
 	if base == "msiexec.exe" && !strings.ContainsAny(prog, `\/:`) {
-		return filepath.Join(system32, "msiexec.exe"), argv, nil
+		return winJoin(system32, "msiexec.exe"), argv, nil
 	}
 	if !drivePathRe.MatchString(prog) {
 		return "", nil, fmt.Errorf("QuietUninstallString program %q is not an absolute local path", prog)
@@ -275,6 +275,12 @@ func shellOperator(s string) byte {
 // the msiexec rules: 1605 = not installed).
 func isMsiexec(exe string) bool {
 	return strings.EqualFold(winBase(exe), "msiexec.exe")
+}
+
+// winJoin joins a Windows directory and a file name on any OS (the agent's
+// Windows paths are also built and tested on Linux).
+func winJoin(dir, name string) string {
+	return strings.TrimRight(dir, `\/`) + `\` + name
 }
 
 // winBase is the last element of a Windows path on any OS.

@@ -72,9 +72,14 @@ func (s *Server) compliancePDF(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	deps, err := s.store.DeploymentAccountability(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	now := s.store.Now()
 	id := reportID("PC", now)
-	b, err := patchCompliancePDF(rep, id, now, principalName(r))
+	b, err := patchCompliancePDF(rep, deps, id, now, principalName(r))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -154,7 +159,7 @@ var severityOrder = []string{"critical", "important", "moderate", "low"}
 
 // patchCompliancePDF renders the Reports page: compliance by severity,
 // fleet, exceptions, intake and the per-package table.
-func patchCompliancePDF(rep store.ComplianceReport, id string, now time.Time, by string) ([]byte, error) {
+func patchCompliancePDF(rep store.ComplianceReport, deps []store.DeploymentRecord, id string, now time.Time, by string) ([]byte, error) {
 	d := pdf.New(pdf.Info{Title: "Patch compliance report " + id, Subject: "Patch compliance by severity and package", Created: now}, "DSS Patcher · "+id)
 	compliance.Cover(d, "Offline patch management · patch compliance report")
 	d.Text(pdf.MarginLeft, d.Y()+18, pdf.HelveticaBold, 20, pdf.Navy, "Patch compliance report")
@@ -209,10 +214,10 @@ func patchCompliancePDF(rep store.ComplianceReport, id string, now time.Time, by
 	}, 0.4)
 
 	d.Heading(1, fmt.Sprintf("Packages (%d)", len(rep.Packages)))
-	d.Paragraph("Latency in days. “—” means the milestone has not been reached yet. Machines that need a package but are not in any deployment count as outstanding.", pdf.Body)
+	d.Paragraph("Latency in days. “—” means the milestone has not been reached yet. Machines that need a package but are not in any deployment count as outstanding. Restart: of the outstanding machines, those where the package is installed and the machine is waiting for a restart.", pdf.Body)
 	pt := pdf.Table{Columns: []pdf.Column{{Header: "Package", Weight: 2.6}, {Header: "Severity", Weight: 1.1}, {Header: "State", Weight: 1}, {Header: "Released", Weight: 1.1},
 		{Header: "Deadline", Weight: 1.1}, {Header: "Need it", Weight: 0.7, Align: pdf.Right}, {Header: "Verified", Weight: 0.75, Align: pdf.Right}, {Header: "Outst.", Weight: 0.7, Align: pdf.Right},
-		{Header: "Overdue", Weight: 0.75, Align: pdf.Right}, {Header: "Exc.", Weight: 0.55, Align: pdf.Right}, {Header: "Compliant", Weight: 1.05},
+		{Header: "Restart", Weight: 0.7, Align: pdf.Right}, {Header: "Overdue", Weight: 0.75, Align: pdf.Right}, {Header: "Exc.", Weight: 0.55, Align: pdf.Right}, {Header: "Compliant", Weight: 1.05},
 		{Header: "Rel→recv", Weight: 0.75, Align: pdf.Right}, {Header: "Recv→appr", Weight: 0.8, Align: pdf.Right}, {Header: "Appr→1st", Weight: 0.75, Align: pdf.Right},
 		{Header: "Rel→90%", Weight: 0.75, Align: pdf.Right}}, Size: 6.5, Zebra: true}
 	for _, p := range rep.Packages {
@@ -244,7 +249,7 @@ func patchCompliancePDF(rep store.ComplianceReport, id string, now time.Time, by
 			dl = p.Deadline[:10]
 		}
 		pt.Rows = append(pt.Rows, []pdf.Cell{{Text: title, Bold: true, Fill: fill}, pdf.T(p.Severity), pdf.T(p.State), pdf.T(rel), pdf.T(dl), pdf.T(strconv.Itoa(need)),
-			pdf.T(strconv.Itoa(p.Verified)), pdf.T(strconv.Itoa(p.Outstanding)), over, pdf.T(strconv.Itoa(p.Exceptions)), pdf.PillCell(pct, pctTone(p.PctComplete, need)),
+			pdf.T(strconv.Itoa(p.Verified)), pdf.T(strconv.Itoa(p.Outstanding)), pdf.T(strconv.Itoa(p.PendingRestart)), over, pdf.T(strconv.Itoa(p.Exceptions)), pdf.PillCell(pct, pctTone(p.PctComplete, need)),
 			daysCell(p.DaysReleaseToReceived), daysCell(p.DaysReceivedToApproved), daysCell(p.DaysApprovedToFirst), daysCell(p.DaysReleaseToP90)})
 	}
 	if len(pt.Rows) == 0 {
@@ -252,7 +257,67 @@ func patchCompliancePDF(rep store.ComplianceReport, id string, now time.Time, by
 	} else {
 		d.Table(pt)
 	}
+	deploymentAccountabilityPDF(d, deps)
 	return d.Bytes()
+}
+
+// deploymentAccountabilityPDF: who pushed each patch, who approved the
+// package and the deployment, and the comment each approver gave.
+func deploymentAccountabilityPDF(d *pdf.Doc, deps []store.DeploymentRecord) {
+	d.Heading(1, fmt.Sprintf("Deployment accountability (%d)", len(deps)))
+	d.Paragraph("Who pushed each patch, who approved the package and the deployment, and the comment each approver recorded. Newest first.", pdf.Body)
+	if len(deps) == 0 {
+		d.Paragraph("No deployments.", pdf.Body)
+		return
+	}
+	t := pdf.Table{Columns: []pdf.Column{{Header: "Deployment / package", Weight: 2.4}, {Header: "State", Weight: 0.9}, {Header: "Pushed by", Weight: 1.6},
+		{Header: "Deployment approvals and comments", Weight: 3}, {Header: "Package approvals", Weight: 2.2}, {Header: "Activated", Weight: 1},
+		{Header: "Verified", Weight: 0.65, Align: pdf.Right}, {Header: "Failed", Weight: 0.6, Align: pdf.Right}, {Header: "Restart", Weight: 0.65, Align: pdf.Right}},
+		Size: 6.5, Zebra: true}
+	day := func(s string) string {
+		if len(s) >= 16 {
+			return strings.Replace(s[:16], "T", " ", 1)
+		}
+		if s == "" {
+			return "—"
+		}
+		return s
+	}
+	for _, r := range deps {
+		name := r.Name
+		if name == "" {
+			name = r.DeploymentID
+		}
+		pkg := r.Title
+		if pkg == "" {
+			pkg = r.PackageID
+		}
+		if r.KB != "" {
+			pkg += " (" + r.KB + ")"
+		}
+		first := name + "\n" + pkg
+		if r.Operation != "install" {
+			first += "\n" + r.Operation
+		}
+		approvals := store.ApprovalSummary(r.Approvals, true)
+		if r.RejectedBy != "" {
+			approvals = strings.TrimPrefix(approvals+"; ", "; ") + "Rejected by " + store.PersonOf(r.RejectedBy) + " (" + day(r.RejectedAt) + "): " + r.RejectReason
+		}
+		if approvals == "" {
+			approvals = "—"
+		}
+		pkgAp := store.ApprovalSummary(r.PackageApprovals, true)
+		if pkgAp == "" {
+			pkgAp = "—"
+		}
+		failed := pdf.T(strconv.Itoa(r.Failed))
+		if r.Failed > 0 {
+			failed = pdf.Cell{Text: failed.Text, Bold: true, Tone: pdf.ToneRed}
+		}
+		t.Rows = append(t.Rows, []pdf.Cell{pdf.B(first), pdf.T(r.State), pdf.T(store.PersonOf(r.CreatedBy) + "\n" + day(r.CreatedAt)), pdf.T(approvals), pdf.T(pkgAp),
+			pdf.T(day(r.ActivatedAt)), pdf.T(strconv.Itoa(r.Verified)), failed, pdf.T(strconv.Itoa(r.PendingReboot))})
+	}
+	d.Table(t)
 }
 
 // goDuration: "336h0m0s" → "14 days".

@@ -40,6 +40,8 @@ export const paths = {
   },
   // Settings
   server: "/settings/server",
+  /** Alert notifications: e-mail, SMS and webhook inside the zone (super admin). */
+  notifications: "/settings/notifications",
   /** Auto-download: what the downloader fetches every run (super admin). */
   autoDownload: "/settings/auto-download",
   users: "/settings/users",

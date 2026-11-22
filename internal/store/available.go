@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"offpatch/internal/intel"
+	"offpatch/internal/manifest"
 )
 
 // Available is a catalog package an endpoint still needs.
@@ -152,6 +156,10 @@ type PackageNeed struct {
 	// not_installed (a third-party app that is not on it).
 	UpToDate     int `json:"up_to_date"`
 	NotInstalled int `json:"not_installed"`
+	// NeedsNewerWindows: endpoints that have the app but whose Windows build
+	// is older than this version's minimum (windowsTooOld): they stay on
+	// their version and are not counted as needing it.
+	NeedsNewerWindows int `json:"needs_newer_windows,omitempty"`
 	// Which endpoints those are, so the console can show per machine what a
 	// deployment will do (install, skip as up to date, skip as not installed).
 	UpToDateIDs     []string `json:"up_to_date_ids"`
@@ -206,6 +214,9 @@ func (s *Store) NeedsFor(ctx context.Context, eps []Endpoint) (map[string]Packag
 				continue
 			}
 			if ok, _ := applicable(p, e); !ok {
+				if windowsTooOld(p, e, e.inventory) != "" {
+					pn.NeedsNewerWindows++
+				}
 				continue
 			}
 			st := fl.Status(p.PackageID, e.EndpointID)
@@ -258,7 +269,67 @@ func SameAppName(installed, packageName string) bool {
 	return len(a) >= 3 && a == b
 }
 
-const notInstalledDetail = "app not installed: third-party packages update an installed app and are never installed on machines without it"
+const notInstalledDetail = "no matching install found: third-party packages update an installed app and are never installed on machines without it"
+
+// notInstalledFor is notInstalledDetail for endpoint inventory inv, naming
+// the app the package updates and the closest Apps & features entries it
+// was compared with, so a name mismatch is visible (B2: "Java 8 Update 431"
+// against "Java 8 Update 471" used to read as "update failed").
+func notInstalledFor(p Package, inv []InventoryItem) string {
+	want := appWantName(p)
+	if want == "" {
+		return notInstalledDetail
+	}
+	d := fmt.Sprintf("no matching install found: this package updates %q, which this machine does not list in Apps & features", want)
+	if near := similarInstalled(want, inv, 3); len(near) > 0 {
+		d += "; closest entries: " + strings.Join(near, ", ")
+	}
+	return d
+}
+
+// appWantName is the Apps & features name an app package updates.
+func appWantName(p Package) string {
+	if p.Kind == manifest.KindExe {
+		return exeDetect(p).DisplayName
+	}
+	return p.PackageName
+}
+
+// similarInstalled lists up to n installed app entries whose normalised name
+// shares its first word (letters) with want's, as "Name Version".
+func similarInstalled(want string, inv []InventoryItem, n int) []string {
+	first := func(s string) string {
+		f := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) })
+		if len(f) == 0 {
+			return ""
+		}
+		return f[0]
+	}
+	key := first(want)
+	if len(key) < 3 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, it := range inv {
+		if (it.Kind != "product" && it.Kind != "appx") || it.Name == "" || first(it.Name) != key {
+			continue
+		}
+		s := strings.TrimSpace(it.Name + " " + it.Version)
+		if it.Scope == "user" {
+			s += " (per user)"
+		}
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, strconv.Quote(s))
+		if len(out) == n {
+			break
+		}
+	}
+	return out
+}
 
 // appInstalled reports whether a third-party app package (msi, exe,
 // portable, msix, deb, rpm, pkg) has any version of its app on the endpoint. Windows updates and agent

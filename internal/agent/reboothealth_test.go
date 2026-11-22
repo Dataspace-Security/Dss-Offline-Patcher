@@ -93,6 +93,7 @@ type bootFake struct {
 	*fakePlat
 	mu        sync.Mutex
 	boot      time.Time
+	bootErr   error // BootTime fails while set
 	pending   bool
 	okFrom    int // health passes from this call on (1-based); 0 = always
 	healthRun int
@@ -101,7 +102,7 @@ type bootFake struct {
 func (b *bootFake) BootTime() (time.Time, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.boot, nil
+	return b.boot, b.bootErr
 }
 
 func (b *bootFake) Inventory() ([]store.InventoryItem, bool, error) {

@@ -152,6 +152,12 @@ func TestKeyRotationRevocationAndUpgrade(t *testing.T) {
 			}
 			continue
 		}
+		if id == base.PackageID {
+			// Approved later: while it is not, deploying its dependent
+			// cannot bring it along (prerequisite deployments), so the
+			// dependent waits for it.
+			continue
+		}
 		e.approve(id)
 	}
 	a3 := e.enroll("pc-k3", []string{"z"}, agent.SimConfig{}) // Enterprise edition
@@ -170,12 +176,13 @@ func TestKeyRotationRevocationAndUpgrade(t *testing.T) {
 		t.Fatalf("endpoint should report upgraded agent version, got %s", me.AgentVersion)
 	}
 	dd := e.deployment(dPre.DeploymentID)
-	if targetState(dd, a3.id) != "pending" || !strings.Contains(dd.Targets[0].Detail, "KB5000901") {
-		t.Fatalf("prerequisite gating: %+v", dd.Targets)
+	if targetState(dd, a3.id) != "pending" || !strings.Contains(dd.Targets[0].Detail, "KB5000901") || len(dd.PrereqDeployments) != 0 {
+		t.Fatalf("prerequisite gating: %+v (prerequisite deployments %v)", dd.Targets, dd.PrereqDeployments)
 	}
 	if s := targetState(e.deployment(dEd.DeploymentID), a3.id); s != "not_applicable" {
 		t.Fatalf("edition restriction: %s", s)
 	}
+	e.approve(base.PackageID)
 	e.deploy(store.NewDeployment{PackageID: base.PackageID, Name: "prereq", Rings: z})
 	e.cycle(a3) // installs prereq
 	e.cycle(a3) // prereq now in inventory → dependent installs

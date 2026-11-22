@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api, enc } from "../api";
 import { deploymentApprovalStatus, deploymentApprovalsRequired, personName, useMe } from "../auth";
 import type { Deployment, Policy } from "../types";
@@ -33,12 +34,17 @@ export function DeploymentStatePill({ d, policy }: { d: Deployment; policy?: Pol
   return <Pill state={d.state} />;
 }
 
+/** "Ann, Bob" — the people who approved a deployment, for list columns. */
+export function approvedByText(d: Deployment): string {
+  return (d.approvals ?? []).map((a) => personName(a.by)).join(", ");
+}
+
 type Decision = "approve" | "reject";
 
 /**
  * Deployment page: who approved, and Approve / Reject for people who may
- * (User or Admin, not the creator, not already approved). Shows nothing for
- * deployments that are neither waiting nor rejected.
+ * (User or Admin, not the creator, not already approved). Once approved, it
+ * keeps showing who pushed it, who approved it and their comments.
  */
 export function ApprovalPanel({ d, policy, onChanged }: { d: Deployment; policy?: Policy | null; onChanged: () => void | Promise<void> }) {
   const me = useMe();
@@ -60,7 +66,30 @@ export function ApprovalPanel({ d, policy, onChanged }: { d: Deployment; policy?
       </section>
     );
   }
-  if (d.state !== "pending_approval") return null;
+  if (d.state !== "pending_approval") {
+    // Approved (active, paused, completed, cancelled): who approved it and why stays on the page.
+    if ((d.approvals ?? []).length === 0) return null;
+    return (
+      <section className="approval-box approval-done">
+        <h2>Approved{d.activated_at && <> · started <Time value={d.activated_at} /></>}</h2>
+        <ApprovalList d={d} done />
+      </section>
+    );
+  }
+
+  if (d.prereq_of) {
+    // Decided with its parent: the parent's approval starts it, rejecting the parent ends it.
+    return (
+      <section className="approval-box">
+        <h2>Approved together with its cumulative update</h2>
+        <div>
+          This {what} installs a prerequisite (checkpoint update) of deployment{" "}
+          <Link to={`/deployments/${enc(d.prereq_of)}`}><b>{d.prereq_of}</b></Link>. It starts when that deployment is approved,
+          and ends if it is rejected or cancelled. Approve or reject it there.
+        </div>
+      </section>
+    );
+  }
 
   const st = deploymentApprovalStatus(d, me, policy);
   const left = Math.max(st.required - st.approvals.length, 0);
@@ -73,6 +102,12 @@ export function ApprovalPanel({ d, policy, onChanged }: { d: Deployment; policy?
         {" "}{st.required === 1 ? "one other person approves it" : `${st.required} other people approve it`} before it starts. {left > 0 && <>{left} more needed.</>}
       </div>
       <ApprovalList d={d} />
+      {(d.prereq_deployments ?? []).length > 0 && (
+        <div className="small">
+          Approving also starts {(d.prereq_deployments ?? []).length === 1 ? "the deployment" : "the deployments"} of its prerequisite checkpoint update:{" "}
+          {(d.prereq_deployments ?? []).map((id, i) => <span key={id}>{i > 0 && ", "}<Link to={`/deployments/${enc(id)}`}>{id}</Link></span>)}.
+        </div>
+      )}
       {st.canApprove ? (
         <div className="form-actions">
           <button className="btn btn-danger-ghost" onClick={() => setDecision("reject")}>Reject…</button>
@@ -107,11 +142,11 @@ export function ApprovalPanel({ d, policy, onChanged }: { d: Deployment; policy?
   );
 }
 
-function ApprovalList({ d }: { d: Deployment }) {
+function ApprovalList({ d, done }: { d: Deployment; done?: boolean }) {
   const approvals = d.approvals ?? [];
   return (
     <ul className="small">
-      <li>Created by <b>{personName(d.created_by)}</b> <span className="muted">{fmtTime(d.created_at)}</span> <span className="muted">(first person)</span></li>
+      <li>{done ? "Pushed" : "Created"} by <b>{personName(d.created_by)}</b> <span className="muted">{fmtTime(d.created_at)}</span> <span className="muted">(first person)</span></li>
       {approvals.length === 0 && <li className="muted">No other approval yet.</li>}
       {approvals.map((a, i) => (
         <li key={`${a.by}-${i}`}>

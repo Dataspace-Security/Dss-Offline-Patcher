@@ -78,6 +78,7 @@ These four are the only roles (the old names `operator` and `approver` were remo
 | Settings (sidebar item) | — | — | ✓ (opens Users) | ✓ (opens Server) |
 | Settings → Users | — | — | ✓ (bank roles only) | ✓ (all users) |
 | Settings → Server | — | — | — | ✓ |
+| Settings → Notifications (alert e-mail / SMS / webhook, test sends, delivery log; server: 403 for bank roles) | — | — | — | ✓ |
 | Settings → Agent versions | — | — | — | ✓ |
 | Settings → Auto-download (what the downloader fetches every run; server: 403 for bank roles) | — | — | — | ✓ |
 

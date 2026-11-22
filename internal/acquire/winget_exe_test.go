@@ -254,3 +254,41 @@ func TestPickEXEx86OnlyOnX64(t *testing.T) {
 		t.Fatal("x86 entry that is not for x64 was picked")
 	}
 }
+
+// B2 (TeamViewer, Notion, OpenSSL): the installer matches how the app is
+// installed on the endpoints, so the update replaces that copy.
+func TestPickInstallerLikeInstalled(t *testing.T) {
+	zip7, err := ParseWingetManifest(wingetFixture(t, "7/7zip/7zip/26.04/7zip.7zip.installer.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vsc, err := ParseWingetManifest(wingetFixture(t, "m/Microsoft/VisualStudioCode/1.142.0/Microsoft.VisualStudioCode.installer.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name      string
+		m         *WingetManifest
+		installed []string
+		wantType  string
+		wantUser  bool
+	}{
+		{"7-Zip, no hint: MSI first", zip7, nil, "wix", false},
+		{"7-Zip installed by its EXE: the EXE", zip7, []string{intel.TechEXE}, "exe", false},
+		{"7-Zip installed by MSI", zip7, []string{intel.TechMSI}, "wix", false},
+		{"7-Zip, mixed fleet: default order", zip7, []string{intel.TechMSI, intel.TechEXE}, "wix", false},
+		{"unknown entries are ignored", zip7, []string{"", intel.TechEXE}, "exe", false},
+		{"VS Code per user: the per-user installer", vsc, []string{intel.TechUser}, "inno", true},
+		{"VS Code machine-wide (Inno)", vsc, []string{intel.TechInno}, "inno", false},
+		{"no MSIX in the manifest: default order", zip7, []string{intel.TechMSIX}, "wix", false},
+	}
+	for _, c := range cases {
+		in, err := c.m.PickInstallerLike("x64", c.installed)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if in.InstallerType != c.wantType || (in.Scope == "user") != c.wantUser {
+			t.Errorf("%s: picked %s (scope %q)", c.name, in.InstallerType, in.Scope)
+		}
+	}
+}

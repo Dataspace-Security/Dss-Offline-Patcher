@@ -116,6 +116,7 @@ export function deploymentApprovalStatus(d: Deployment, me: Me | null, policy?: 
   const pending = d.state === "pending_approval";
   let whyNot = "";
   if (!pending) whyNot = "It is not waiting for approval.";
+  else if (d.prereq_of) whyNot = `Approved or rejected together with deployment ${d.prereq_of}.`;
   else if (mine) whyNot = required === 1 ? "You created this. Another person must approve it." : `You created this. ${required} other people must approve it.`;
   else if (iApproved) whyNot = "You already approved this. Waiting for someone else.";
   else if (me?.role === "super_admin") whyNot = "Only the bank's Admins and Users approve deployments.";

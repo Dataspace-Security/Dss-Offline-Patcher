@@ -31,7 +31,8 @@ export function NeedsApproval({ packages, deployments, policy }: {
     });
   }
   for (const d of deployments ?? []) {
-    if (d.state !== "pending_approval") continue;
+    // A prerequisite deployment is decided with its parent, which is listed.
+    if (d.state !== "pending_approval" || d.prereq_of) continue;
     const st = deploymentApprovalStatus(d, me, policy);
     rows.push({
       key: `d-${d.deployment_id}`, to: `/deployments/${enc(d.deployment_id)}`, kind: d.operation === "rollback" ? "rollback" : "deployment",

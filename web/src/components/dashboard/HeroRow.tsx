@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { paths } from "../../paths";
 import type { Alert, Endpoint, PackageFleet, Summary } from "../../types";
 import { RadialGauge, Skeleton } from "./charts";
-import { complianceScore, plural, scoreTone, upToDate } from "./model";
+import { complianceScore, pctFloor, plural, scoreTone, upToDate } from "./model";
 
 type Props = {
   summary: Summary | null;
@@ -48,6 +48,12 @@ function ComplianceTile({ summary, endpoints, needs }: {
           : silent + waiting > 0
             ? <>{plural(silent + waiting, "machine")} not reporting {silent + waiting === 1 ? "counts" : "count"} against the score.</>
             : "Every machine is reporting."}
+        {s.total > 0 && (by?.pending_reboot ?? 0) > 0 && (
+          <div className="dash-tile-note">
+            {plural(by.pending_reboot, "machine")} already {by.pending_reboot === 1 ? "has" : "have"} the patch installed and only {by.pending_reboot === 1 ? "needs" : "need"} a restart
+            {" "}(<span className="num">{pctFloor(s.compliant + by.pending_reboot, s.total)}%</span> including them).
+          </div>
+        )}
         {s.total > 0 && noInfo > 0 && (
           <div className="dash-tile-note">{plural(noInfo, "machine")} without update information yet: judged on deployments only.</div>
         )}

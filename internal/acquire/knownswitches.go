@@ -14,11 +14,31 @@ var knownSilent = map[string]struct{ silentMachine, silentUser, scope string }{
 	"github.githubdesktop": {"--silent", "--silent", "user"},
 	"postman.postman":      {"--silent", "--silent", "user"},
 	"google.chrome.exe":    {"/system-level /silent", "/silent", "user"},
+	// Notion's per-user setup is NSIS (/S); endpoints have that install
+	// rather than the MSIX package (B2).
+	"notion.notion": {"/S", "/S", "user"},
+}
+
+// knownExtraArgs: vetted public properties appended to a known app's silent
+// switch. Oracle's JRE 8 installer otherwise leaves the previous update
+// installed next to the new one, so the endpoint keeps an outdated Java and
+// the update never verifies (every copy must be current); the documented
+// REMOVEOUTOFDATEJRES=1 removes the out-of-date JREs as part of the install.
+var knownExtraArgs = map[string]string{
+	"oracle.javaruntimeenvironment": "REMOVEOUTOFDATEJRES=1",
 }
 
 // applyKnownSwitches fills in the silent switch (and scope, when the
 // manifest does not say) of a known app's plain EXE installers.
 func applyKnownSwitches(m *WingetManifest) {
+	if extra, ok := knownExtraArgs[strings.ToLower(m.ID)]; ok {
+		for i := range m.Installers {
+			in := &m.Installers[i]
+			if in.InstallerType == "exe" && in.Switches.Silent != "" && !strings.Contains(strings.ToUpper(in.Switches.Silent), strings.ToUpper(extra)) {
+				in.Switches.Silent += " " + extra
+			}
+		}
+	}
 	k, ok := knownSilent[strings.ToLower(m.ID)]
 	if !ok {
 		return

@@ -65,6 +65,10 @@ type Installed struct {
 	ProductCode string `json:"product_code,omitempty"` // MSI {GUID}, when the app is an MSI
 	Name        string `json:"name"`                   // display name in Apps & features
 	Version     string `json:"version"`
+	// Installer: how it was installed (msi | inno | exe | user | msix; see
+	// intel.InstallerTech). pmctl acquires the update in the same
+	// technology when the app's winget manifest offers it.
+	Installer string `json:"installer,omitempty"`
 }
 
 // KB is one missing Windows cumulative update.
@@ -211,6 +215,11 @@ func (r *Request) Validate() error {
 			}
 			if !validText(in.Name) || !validText(in.Version) {
 				add("%s.installed[%d] name/version invalid", p, j)
+			}
+			switch in.Installer {
+			case "", "msi", "inno", "exe", "user", "msix":
+			default:
+				add("%s.installed[%d].installer %q invalid", p, j, in.Installer)
 			}
 		}
 		if a.Endpoints < 0 {

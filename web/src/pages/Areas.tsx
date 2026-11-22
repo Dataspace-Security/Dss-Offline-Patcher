@@ -85,6 +85,7 @@ export function SettingsArea({ isAdmin, isSuper }: { isAdmin: boolean; isSuper: 
   return (
     <TabbedArea title="Settings" tabs={[
       { to: paths.server, label: "Server", hidden: !isSuper },
+      { to: paths.notifications, label: "Notifications", hidden: !isSuper },
       { to: paths.autoDownload, label: "Auto-download", hidden: !isSuper },
       { to: paths.agentVersions(), label: "Agent versions", hidden: !isSuper },
       { to: paths.users, label: "Users", hidden: !isAdmin },

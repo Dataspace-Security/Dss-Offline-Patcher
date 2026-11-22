@@ -21,6 +21,14 @@ import (
 
 const SchemaVersion = 1
 
+// CheckpointTitlePrefix starts the title pmctl gives a Windows checkpoint
+// update packaged as a prerequisite when the catalog row of the checkpoint
+// itself was not found; such a title names no build revision. Older pmctl
+// versions embedded the parent cumulative update's title after it (with the
+// parent's revision), so pmserver reads no revision from any title that
+// starts with it.
+const CheckpointTitlePrefix = "Checkpoint cumulative update "
+
 type Applicability struct {
 	OS       string `json:"os"`
 	Arch     string `json:"arch"`

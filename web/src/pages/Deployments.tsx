@@ -2,8 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, enc, errMsg } from "../api";
 import { paths } from "../paths";
-import { deploymentApprovalsRequired, needsApprovalsText, othersMustApprove, useCan } from "../auth";
-import { DeploymentStatePill } from "../components/DeploymentApproval";
+import { deploymentApprovalsRequired, needsApprovalsText, othersMustApprove, personName, useCan } from "../auth";
+import { DeploymentStatePill, approvedByText } from "../components/DeploymentApproval";
 import { packageKindLabel, rollbackBlocker } from "../components/exeParts";
 import { AlreadyRunning, runningDeploymentFrom } from "../components/PatchThis";
 import { TargetPreview, nothingToDo, type TargetSummary } from "../components/TargetPreview";
@@ -62,7 +62,7 @@ export function DeploymentList() {
         <table className="table">
           <thead>
             <tr>
-              <th>Name</th><th>Package</th><th>State</th><th>Stage</th><th style={{ width: "28%" }}>Progress</th><th>Created</th>
+              <th>Name</th><th>Package</th><th>State</th><th>Stage</th><th style={{ width: "24%" }}>Progress</th><th>Pushed by</th><th>Approved by</th>
             </tr>
           </thead>
           <tbody>
@@ -86,7 +86,11 @@ export function DeploymentList() {
                   )}
                 </td>
                 <td><CountsBar counts={d.counts ?? {}} compact /><SmallCounts d={d} /></td>
-                <td><Time value={d.created_at} hideRel /><div className="cell-sub">{d.created_by}</div></td>
+                <td><b>{personName(d.created_by)}</b><div className="cell-sub"><Time value={d.created_at} hideRel /></div></td>
+                <td>
+                  {approvedByText(d) || <span className="muted">—</span>}
+                  {d.activated_at && <div className="cell-sub">started <Time value={d.activated_at} hideRel /></div>}
+                </td>
               </tr>
             ))}
           </tbody>

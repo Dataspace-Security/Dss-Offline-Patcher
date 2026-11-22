@@ -26,6 +26,7 @@ import Catalog from "./pages/Catalog";
 import Imports from "./pages/Imports";
 import Library from "./pages/Library";
 import ServerPage from "./pages/Server";
+import NotificationsPage from "./pages/Notifications";
 import AutoDownloadPage from "./pages/AutoDownload";
 import AgentSetupPage from "./pages/AgentSetup";
 import Users from "./pages/Users";
@@ -245,6 +246,7 @@ function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
               {isAdmin && (
                 <Route element={<SettingsArea isAdmin={isAdmin} isSuper={isSuper} />}>
                   <Route path="/settings/server" element={isSuper ? <ServerPage /> : <Navigate to={settingsHome} replace />} />
+                  <Route path="/settings/notifications" element={isSuper ? <NotificationsPage /> : <Navigate to={settingsHome} replace />} />
                   <Route path="/settings/auto-download" element={isSuper ? <AutoDownloadPage /> : <Navigate to={settingsHome} replace />} />
                   <Route path="/settings/agents" element={isSuper ? <Catalog agents key="agents" /> : <Navigate to={settingsHome} replace />} />
                   <Route path="/settings/agents/:packageId" element={isSuper ? <Catalog agents key="agents" /> : <Navigate to={settingsHome} replace />} />

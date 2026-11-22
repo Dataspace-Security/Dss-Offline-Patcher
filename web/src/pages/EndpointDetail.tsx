@@ -1,13 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, enc, errMsg } from "../api";
-import { paths } from "../paths";
 import { useCan } from "../auth";
-import { Empty, ErrorBanner, KV, Mono, PageHeader, Pill, ReasonModal, RelTime, TargetPill, Time } from "../components/ui";
+import { Empty, ErrorBanner, KV, Mono, PageHeader, Pill, ReasonModal, RelTime, Time } from "../components/ui";
 import { EndpointUpdatesTable } from "../components/AvailablePatches";
-import { TargetDetailText } from "../components/exeParts";
 import { HardwareCard } from "../components/Hardware";
-import type { Endpoint, EndpointDetail } from "../types";
+import { PatchHistory } from "../components/PatchHistory";
+import { SortTh, useSort } from "../components/sortable";
+import type { Endpoint, EndpointDetail, InventoryItem } from "../types";
 import { parseTime, splitList, useLoad, useNow } from "../util";
 
 /** "Restart needed" and why it has not happened yet (the pending_reboot target detail from the server). */
@@ -21,6 +21,15 @@ function RestartNeeded({ e }: { e: EndpointDetail }) {
   );
 }
 
+/** Inventory kinds as an operator reads them. */
+const INVENTORY_KINDS: Record<string, string> = {
+  kb: "Windows update (KB)", product: "MSI product", pkg: "Package", app: "Application", appx: "Store / MSIX app", agent: "DSS Patcher agent",
+};
+
+const INVENTORY_SORT: Record<string, (i: InventoryItem) => string> = {
+  kind: (i) => i.kind, id: (i) => i.id, name: (i) => i.name, version: (i) => i.version,
+};
+
 export default function EndpointDetailPage() {
   const { id = "" } = useParams();
   const canEdit = useCan("user");
@@ -29,9 +38,27 @@ export default function EndpointDetailPage() {
   const canRestart = useCan("admin");
   const { data: e, error, reload } = useLoad(() => api.get<EndpointDetail>(`/api/endpoints/${enc(id)}`), [id], 15000);
   const [invFilter, setInvFilter] = useState("");
+  const [invKind, setInvKind] = useState("");
+  const [invSource, setInvSource] = useState("");
+  const [invScope, setInvScope] = useState("");
+  const [invHidden, setInvHidden] = useState("");
   const [retiring, setRetiring] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const now = useNow(60000);
+
+  const allInv = e?.inventory ?? [];
+  const inv = allInv
+    .filter((i) => !invFilter || `${i.id} ${i.name} ${i.version}`.toLowerCase().includes(invFilter.toLowerCase()))
+    .filter((i) => !invKind || i.kind === invKind)
+    .filter((i) => !invSource || (invSource === "machine" ? !i.source : i.source === invSource))
+    .filter((i) => !invScope || (invScope === "user" ? i.scope === "user" : i.scope !== "user"))
+    .filter((i) => !invHidden || (invHidden === "hidden" ? !!i.hidden : !i.hidden));
+  const invKinds = [...new Set(allInv.map((i) => i.kind))].sort();
+  const invSources = [...new Set(allInv.map((i) => i.source).filter(Boolean))] as string[];
+  const hasPerUser = allInv.some((i) => i.scope === "user");
+  const hasHidden = allInv.some((i) => i.hidden);
+  const invFiltered = !!(invFilter || invKind || invSource || invScope || invHidden);
+  const invSort = useSort(inv, INVENTORY_SORT);
 
   if (!e) {
     return (
@@ -56,8 +83,6 @@ export default function EndpointDetailPage() {
   // it, or a target left by a deployment that's since moved on.
   const restartSignal = e.reboot_pending || e.targets.some((t) => t.state === "pending_reboot");
 
-  const inv = (e.inventory ?? []).filter((i) =>
-    !invFilter || `${i.id} ${i.name} ${i.version}`.toLowerCase().includes(invFilter.toLowerCase()));
 
   return (
     <>
@@ -130,40 +155,51 @@ export default function EndpointDetailPage() {
 
       <EndpointUpdatesTable endpointId={e.endpoint_id} hostname={e.hostname} os={e.os} />
 
-      <section className="section">
-        <h2>Deployment targets <span className="muted">· {(e.targets ?? []).length}</span></h2>
-        {(e.targets ?? []).length === 0 ? <Empty>Not targeted by any deployment.</Empty> : (
-          <table className="table">
-            <thead><tr><th>Deployment</th><th>Package</th><th>Operation</th><th>Stage</th><th>State</th><th className="num">Attempts</th><th className="num">Exit</th><th>Detail</th><th>Updated</th></tr></thead>
-            <tbody>
-              {e.targets.map((t) => (
-                <tr key={t.deployment_id}>
-                  <td><Link to={`/deployments/${enc(t.deployment_id)}`}><Mono>{t.deployment_id}</Mono></Link></td>
-                  <td><Link to={paths.catalog(t.package_id)}><Mono>{t.package_id}</Mono></Link></td>
-                  <td>{t.operation === "rollback" ? <span className="text-amber">rollback</span> : "install"}</td>
-                  <td>{t.ring + 1}</td>
-                  <td><TargetPill state={t.state} operation={t.operation} /></td>
-                  <td className="num">{t.attempts}</td>
-                  <td className="num"><Mono>{t.exit_code}</Mono></td>
-                  <td className="detail-cell"><TargetDetailText detail={t.detail} /></td>
-                  <td className="nowrap"><RelTime value={t.updated_at} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
+      <PatchHistory endpointId={e.endpoint_id} hostname={e.hostname} />
 
       <section className="section">
         <div className="section-head">
-          <h2>Inventory <span className="muted">· {(e.inventory ?? []).length} items · reported <RelTime value={e.inventory_at} /></span></h2>
-          <input className="search" placeholder="Filter inventory…" value={invFilter} onChange={(ev) => setInvFilter(ev.target.value)} />
+          <h2>Inventory <span className="muted">· {invFiltered ? `${inv.length} of ` : ""}{allInv.length} items · reported <RelTime value={e.inventory_at} /></span></h2>
+          <div className="filters">
+            <select aria-label="Kind" value={invKind} onChange={(ev) => setInvKind(ev.target.value)}>
+              <option value="">All kinds</option>
+              {invKinds.map((k) => <option key={k} value={k}>{INVENTORY_KINDS[k] ?? k}</option>)}
+            </select>
+            <select aria-label="Source" value={invSource} onChange={(ev) => setInvSource(ev.target.value)}>
+              <option value="">All sources</option>
+              <option value="machine">Installed on the machine</option>
+              {invSources.map((src) => <option key={src} value={src}>{src === "msstore" ? "Microsoft Store" : src === "appstore" ? "App Store" : src}</option>)}
+            </select>
+            {hasPerUser && (
+              <select aria-label="Scope" value={invScope} onChange={(ev) => setInvScope(ev.target.value)}>
+                <option value="">Machine and per-user</option>
+                <option value="machine">Whole machine</option>
+                <option value="user">Per user</option>
+              </select>
+            )}
+            {hasHidden && (
+              <select aria-label="Hidden components" value={invHidden} onChange={(ev) => setInvHidden(ev.target.value)}>
+                <option value="">Visible and hidden</option>
+                <option value="visible">Visible in Apps &amp; features</option>
+                <option value="hidden">Hidden components only</option>
+              </select>
+            )}
+            <input className="search" placeholder="Filter inventory…" value={invFilter} onChange={(ev) => setInvFilter(ev.target.value)} />
+            {invFiltered && (
+              <button className="btn btn-sm" onClick={() => { setInvFilter(""); setInvKind(""); setInvSource(""); setInvScope(""); setInvHidden(""); }}>Clear</button>
+            )}
+          </div>
         </div>
-        {inv.length === 0 ? <Empty>No inventory items.</Empty> : (
+        {inv.length === 0 ? <Empty>{allInv.length ? "No inventory items match the filter." : "No inventory items."}</Empty> : (
           <table className="table table-compact">
-            <thead><tr><th>Kind</th><th>ID</th><th>Name</th><th>Version</th></tr></thead>
+            <thead>
+              <tr>
+                <SortTh sort={invSort} k="kind">Kind</SortTh><SortTh sort={invSort} k="id">ID</SortTh>
+                <SortTh sort={invSort} k="name">Name</SortTh><SortTh sort={invSort} k="version">Version</SortTh>
+              </tr>
+            </thead>
             <tbody>
-              {inv.map((i, n) => (
+              {invSort.sorted.map((i, n) => (
                 <tr key={`${i.kind}-${i.id}-${n}`}>
                   <td className="nowrap"><span className="tag">{i.kind}</span>{i.source === "appstore" && <span className="tag" title="Installed from the Mac App Store, which keeps it updated">App Store</span>}{i.source === "msstore" && <span className="tag" title="Microsoft Store / MSIX app: listed for completeness; the Store keeps it updated">Microsoft Store</span>}{i.hidden && <span className="tag" title="Marked as a system component, so Apps &amp; features does not list it (e.g. Microsoft Edge WebView2 Runtime); it is patched and verified like any other app">hidden component</span>}</td>
                   <td><Mono>{i.id}</Mono></td>

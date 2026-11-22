@@ -213,6 +213,10 @@ type Agent struct {
 	// again after postInstallRecheck with a fresh inventory, so the server
 	// verifies the target and the console shows the new version promptly.
 	recheckSoon bool
+	// restartQueued: an .msu installed earlier in this check-in cycle asked
+	// for a restart. Further .msu installs wait for it (wusa fails, or burns an
+	// attempt, while a servicing restart is pending).
+	restartQueued bool
 }
 
 const (
@@ -680,6 +684,8 @@ func (a *Agent) Cycle(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w; sent a heartbeat instead of a check-in", err)
 	}
+	// wusa asked for a restart this boot that Windows' own flags may not show.
+	reboot = reboot || a.restartWanted()
 	// Before the check-in: the check-in verifies targets, after which the
 	// server takes no more reports for them.
 	a.postRebootHealth(ctx, reboot)
@@ -718,6 +724,7 @@ func (a *Agent) Cycle(ctx context.Context) error {
 	a.log.Info("checked in", "inventory", len(inv), "reboot_pending", reboot, "assignments", len(resp.Assignments), "reboot_now", resp.RebootNow)
 	a.reportAwaitingReboot(ctx, reboot)
 	needReboot := resp.RebootNow
+	a.restartQueued = false
 	for _, as := range resp.Assignments {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -813,6 +820,12 @@ func (a *Agent) process(ctx context.Context, as store.Assignment, f Facts, inv [
 			}
 		}
 	}
+	// An update installed earlier in this cycle needs a restart: the next
+	// .msu waits for it instead of failing in wusa (0x80070BC9).
+	if pkg.Kind == "msu" && a.restartQueued {
+		a.report(ctx, as, "deferred", 0, restartFirst)
+		return false
+	}
 	// 3. Pre-install checks (disk space, power): failing them defers the
 	//    install to a later check-in; it is not a failure. An archive
 	//    package also needs room for its extracted files.
@@ -856,6 +869,13 @@ func (a *Agent) process(ctx context.Context, as store.Assignment, f Facts, inv [
 		os.Remove(file)
 	}
 	a.afterInstall(rctx, as, res, pkg.File.Size)
+	if res.State == "pending_reboot" && pkg.Kind == "msu" {
+		a.restartQueued = true // a servicing restart: later .msu installs wait for it
+	}
+	if res.State == "deferred" && pkg.Kind == "msu" && uint32(res.ExitCode) == exitFailRebootRequired {
+		a.markRestartWanted()
+		a.restartQueued = true
+	}
 	return res.State == "pending_reboot"
 }
 

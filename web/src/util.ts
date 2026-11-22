@@ -18,6 +18,13 @@ export function fmtTime(s: string | undefined | null): string {
   });
 }
 
+/** "Nov 21, 2026, 18:18": for dense tables (full time in fmtTime / the title). */
+export function fmtShortTime(s: string | undefined | null): string {
+  const d = parseTime(s);
+  if (!d) return "—";
+  return d.toLocaleString(undefined, { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
 export function relTime(s: string | undefined | null, now = Date.now()): string {
   const d = parseTime(s);
   if (!d) return "never";

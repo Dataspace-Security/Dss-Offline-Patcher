@@ -385,6 +385,52 @@ func (m *WingetManifest) PickInstaller(arch string) (WingetInstaller, error) {
 	return WingetInstaller{}, &UnsupportedError{Reason: strings.Replace(msiErr.Reason, "has no MSI installer", "has no supported installer", 1)}
 }
 
+// PickInstallerLike is PickInstaller for an app already installed on the
+// endpoints in the technologies installed lists (intel.InstallerTech:
+// msi, inno, exe, user, msix). When they all agree, the installer of that
+// technology is tried first, so the update replaces the installed copy:
+// an MSI over an EXE install fails (1603) or leaves two copies, and a
+// machine-wide installer over a per-user install adds a second one.
+// Otherwise, or when the manifest has no such installer, PickInstaller's
+// order applies.
+func (m *WingetManifest) PickInstallerLike(arch string, installed []string) (WingetInstaller, error) {
+	var pick func(string) (WingetInstaller, error)
+	switch sameTech(installed) {
+	case intel.TechUser:
+		pick = m.PickPerUserEXE
+	case intel.TechEXE, intel.TechInno:
+		pick = m.PickEXE
+	case intel.TechMSIX:
+		pick = m.PickMSIX
+	}
+	if pick != nil {
+		if in, err := pick(arch); err == nil {
+			return in, nil
+		}
+	}
+	return m.PickInstaller(arch)
+}
+
+// sameTech is the technology every entry of techs names ("" entries are
+// unknown and ignored), "" when they differ or none is known. Inno is an
+// EXE technology.
+func sameTech(techs []string) string {
+	got := ""
+	for _, t := range techs {
+		if t == intel.TechInno {
+			t = intel.TechEXE
+		}
+		switch {
+		case t == "":
+		case got == "":
+			got = t
+		case got != t:
+			return ""
+		}
+	}
+	return got
+}
+
 // ExeInstallOptions are the parts of an ExeInstall pmctl knows only after
 // download (the verified signer) or from elsewhere (the display name).
 type ExeInstallOptions struct {

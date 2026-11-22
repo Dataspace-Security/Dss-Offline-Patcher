@@ -130,24 +130,8 @@ func (s *Store) AckAlert(ctx context.Context, actor string, id int64, note strin
 	})
 }
 
-// UndeliveredAlerts / MarkDelivered support external notification.
-func (s *Store) UndeliveredAlerts(ctx context.Context) ([]Alert, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+alertCols+` FROM alerts WHERE delivered=0 ORDER BY id LIMIT 100`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Alert
-	for rows.Next() {
-		a, err := scanAlert(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
+// MarkDelivered: every notification channel is done with alert id
+// (delivered, skipped or given up; notify.go).
 func (s *Store) MarkDelivered(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE alerts SET delivered=1 WHERE id=?`, id)
 	return err

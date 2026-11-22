@@ -377,11 +377,16 @@ func TestUBRVerificationAndEvidenceCSV(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 || len(rows) != 2 {
 		t.Fatalf("csv: %d %v %s", resp.StatusCode, err, body)
 	}
-	if strings.Join(rows[0], ",") != "endpoint,hostname,package_id,title,state,verified_at,evidence,approved_by,deployment_id" {
+	if strings.Join(rows[0], ",") != "endpoint,hostname,package_id,title,state,verified_at,evidence,approved_by,deployment_id,"+
+		"deployment_created_by,deployment_approved_by,deployment_approval_comments" {
 		t.Errorf("header: %v", rows[0])
 	}
 	r := rows[1]
 	if r[0] != a.id || r[1] != "pc-ubr" || r[2] != "KB5099999-x64" || r[4] != "verified" || r[5] == "" || r[6] != "os_version build 19045.9711" || r[7] != "user:alice@bank.test" || r[8] != d.DeploymentID {
 		t.Errorf("row: %v", r)
+	}
+	// Who pushed the deployment and who approved it (with the comment) are in the evidence too.
+	if r[9] == "" || r[10] == "" || r[11] == "" {
+		t.Errorf("deployment accountability columns empty: %v", r)
 	}
 }

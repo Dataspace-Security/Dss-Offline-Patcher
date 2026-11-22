@@ -48,6 +48,11 @@ type PackageReport struct {
 	Overdue     int     `json:"overdue"`
 	Exceptions  int     `json:"exceptions"`
 	PctComplete float64 `json:"pct_compliant"`
+	// PendingRestart: of Outstanding, machines where the package is
+	// installed and waiting for a restart (target state pending_reboot, as
+	// on the dashboard and in the accountability report). "installed"
+	// (waiting for the inventory to confirm it) is still in progress.
+	PendingRestart int `json:"pending_restart"`
 	// NotTargeted: endpoints whose inventory says they need the package but
 	// that no deployment targets yet. They are part of Targets (the
 	// denominator) and Outstanding: compliance is measured against every
@@ -194,6 +199,9 @@ func (s *Store) Compliance(ctx context.Context, th Thresholds) (ComplianceReport
 				verifiedAt = append(verifiedAt, parseTime(t.UpdatedAt))
 			} else {
 				pr.Outstanding++
+				if t.State == "pending_reboot" {
+					pr.PendingRestart++
+				}
 				if !deadline.IsZero() && now.After(deadline) {
 					pr.Overdue++
 				}
@@ -303,8 +311,13 @@ type TargetEvidence struct {
 	State        string
 	VerifiedAt   string // updated_at of a verified target
 	Evidence     string
-	ApprovedBy   string // approvers, "; "-separated
+	ApprovedBy   string // package approvers, "; "-separated
 	DeploymentID string
+	// Who pushed the deployment that installed it, who approved that
+	// deployment, and the comment each approver gave.
+	DeploymentCreatedBy  string
+	DeploymentApprovedBy string
+	DeploymentComments   string
 }
 
 // TargetEvidenceReport lists install targets (not cancelled deployments),
@@ -345,12 +358,63 @@ func (s *Store) TargetEvidenceReport(ctx context.Context, limit int) ([]TargetEv
 	if err != nil {
 		return nil, err
 	}
+	deps, err := s.deploymentAccountabilityIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		var by []string
 		for _, a := range ap[out[i].PackageID] {
 			by = append(by, a.By)
 		}
 		out[i].ApprovedBy = strings.Join(by, "; ")
+		if d, ok := deps[out[i].DeploymentID]; ok {
+			out[i].DeploymentCreatedBy = PersonOf(d.createdBy)
+			out[i].DeploymentApprovedBy = ApprovalSummary(d.approvals, false)
+			out[i].DeploymentComments = ApprovalSummary(d.approvals, true)
+		}
 	}
 	return out, nil
+}
+
+type depAccount struct {
+	createdBy string
+	approvals []Approval
+}
+
+// deploymentAccountabilityIndex: creator and approvals of every deployment.
+func (s *Store) deploymentAccountabilityIndex(ctx context.Context) (map[string]depAccount, error) {
+	out := map[string]depAccount{}
+	rows, err := s.db.QueryContext(ctx, `SELECT deployment_id, created_by FROM deployments`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, by string
+		if err := rows.Scan(&id, &by); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[id] = depAccount{createdBy: by}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err = s.db.QueryContext(ctx, `SELECT deployment_id, approver, reason, at FROM deployment_approvals ORDER BY at, approver`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var a Approval
+		if err := rows.Scan(&id, &a.By, &a.Reason, &a.At); err != nil {
+			return nil, err
+		}
+		d := out[id]
+		d.approvals = append(d.approvals, a)
+		out[id] = d
+	}
+	return out, rows.Err()
 }

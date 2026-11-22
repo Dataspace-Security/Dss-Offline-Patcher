@@ -79,6 +79,12 @@ var columnMigrations = []struct{ table, column, ddl string }{
 	// to a different deployment's pending reboot.
 	{"endpoints", "reboot_override_deployment_id", "TEXT NOT NULL DEFAULT ''"},
 	{"endpoints", "reboot_override_by", "TEXT NOT NULL DEFAULT ''"},
+	// SMS recipients already reached for an alert (notify.go): a retry
+	// after a partial failure does not text them again.
+	{"alert_deliveries", "sent", "TEXT NOT NULL DEFAULT '[]'"},
+	// Prerequisite deployments (B3 cause 2): a deployment of a cumulative
+	// update's checkpoint, created and approved together with it.
+	{"deployments", "prereq_of", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func hasColumn(db *sql.DB, table, column string) (bool, error) {
@@ -130,6 +136,12 @@ var tableMigrations = []string{
 	setupCodesSchema,
 	// Daily fleet history for the dashboard trend charts (fleet_daily.go).
 	fleetDailySchema,
+	// Notification settings (one row; secrets encrypted with the MFA key)
+	// and per-channel alert delivery tracking (notify.go). Alerts that were
+	// already delivered keep alerts.delivered=1 and get no delivery rows.
+	notifySettingsSchema,
+	alertDeliveriesSchema,
+	alertDeliveriesIndex,
 }
 
 // The role names operator and approver were removed: stored users and

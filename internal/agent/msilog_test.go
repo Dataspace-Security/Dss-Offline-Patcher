@@ -190,3 +190,23 @@ func TestWithMSILogKnownConflict(t *testing.T) {
 		t.Errorf("non-1603 code rewritten: %q", got.Detail)
 	}
 }
+
+// B2 (Node.js): an MSI stopped by its downgrade guard changed nothing; the
+// machine already has a newer version, which is not a failure.
+func TestMSIDowngradeGuardNotApplicable(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "node.log")
+	os.WriteFile(p, []byte("Action start 10:00:01: LaunchConditions.\r\n"+
+		"A later version of Node.js is already installed. Setup will now exit.\r\n"+
+		"Action ended 10:00:01: LaunchConditions. Return value 3.\r\n"), 0o600)
+	got := withMSILog(classifyInstall("msi", 1603), p)
+	if got.State != "not_applicable" || !strings.HasPrefix(got.Detail, newerInstalled+msiLogHeader) {
+		t.Fatalf("Node.js downgrade: %+v", got)
+	}
+	os.WriteFile(p, []byte("Product: Acme -- A newer version of Acme is already installed.\r\n"), 0o600)
+	if got := withMSILog(classifyInstall("msi", 1603), p); got.State != "not_applicable" {
+		t.Fatalf("WiX default message: %+v", got)
+	}
+	if got := withMSILog(classifyInstall("msi", 1601), p); got.State != "failed" {
+		t.Fatalf("other exit code: %+v", got)
+	}
+}

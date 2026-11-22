@@ -242,13 +242,23 @@ func (r *requestRun) fetchWinget(a acqrequest.App, arch string) error {
 	if err != nil {
 		return fmt.Errorf("winget manifest: %w", err)
 	}
-	in, err := m.PickInstaller(arch)
+	techs := make([]string, 0, len(a.Installed))
+	for _, i := range a.Installed {
+		techs = append(techs, i.Installer)
+	}
+	in, err := m.PickInstallerLike(arch, techs)
 	if err != nil {
 		var un *acquire.UnsupportedError
 		if errors.As(err, &un) {
 			return unsupportedItem(pickMSIReason(un.Reason, arch), un.Reason)
 		}
 		return err
+	}
+	if len(in.PackageDependencies) > 0 {
+		// Not installed automatically: the update fails on endpoints that
+		// lack them (OpenSSL needs the VC++ runtime), so say so up front.
+		autoWarn(fmt.Sprintf("%s %s needs %s installed first (winget dependencies); deploy %s before it where endpoints lack it",
+			a.WingetID, m.Version, strings.Join(in.PackageDependencies, ", "), map[bool]string{true: "that", false: "those"}[len(in.PackageDependencies) == 1]))
 	}
 	switch {
 	case in.IsEXE():
@@ -308,7 +318,7 @@ func (r *requestRun) fetchWinget(a acqrequest.App, arch string) error {
 	}
 	_, err = acquire.FetchURL(r.ctx, acquire.FetchURLOptions{URL: in.URL, SHA256: got.sha256, FileName: filepath.Base(got.path), PackageID: wingetPackageID(a.WingetID, a.Version, arch),
 		Title: title + " " + ver, Vendor: wingetPublisher(in, m), Kind: "msi", ProductCode: code, PackageName: name, OS: "windows",
-		Version: ver, Severity: "important", ReleaseDate: rel, Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc,
+		Version: ver, Severity: "important", ReleaseDate: rel, Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc, MinBuild: in.MinBuild(),
 		Verified: "sha256(winget manifest " + murl + ")" + zipVerified(got.zip, got.archive), VendorSignature: vs, FromZip: got.zip, Archive: got.archive})
 	return err
 }
@@ -435,6 +445,7 @@ func (r *requestRun) fetchKB(k acqrequest.KB) error {
 	for _, p := range prods {
 		res, err = acquire.FetchKB(r.ctx, r.cat, r.ms, acquire.FetchKBOptions{KB: k.KB, Product: p, Arch: k.Arch, MinBuild: k.Build, MaxBuild: k.Build,
 			PackageID: k.KB + "-" + k.Arch + acqpolicy.KBPackageSuffix(prod, k.Server, k.Build), OutDir: r.downloads, SpecPath: r.spec, RecordUBR: r.c.ExpectedUBR, ExpectedUBR: r.st.WindowsUBR[k.KB+"/"+strconv.Itoa(k.Build)],
+			SSU: acquire.NeedsStandaloneSSU(p, k.Build),
 			SkipPrerequisite: func(id string) bool {
 				_, done := r.st.Done[id]
 				return done || slices.Contains(r.rep.New, id)

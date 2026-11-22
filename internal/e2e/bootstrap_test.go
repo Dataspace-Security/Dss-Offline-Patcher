@@ -56,12 +56,15 @@ func TestWindowsBootstrap(t *testing.T) {
 		t.Fatalf("create token: %d", c)
 	}
 
+	// The script (which carries the pinned keys and the exe's hash) needs a
+	// valid enrollment token. pmagent.exe itself is public (81acd34): it is
+	// not secret, and the script checks its SHA-256 before running it.
 	for name, tk := range map[string]string{"no token": "", "bogus token": "enr_bogus", "admin token": tokOperator} {
 		if c, _ := get(script, tk); c != 401 {
 			t.Fatalf("%s: script %d, want 401", name, c)
 		}
-		if c, _ := get(exe, tk); c != 401 {
-			t.Fatalf("%s: exe %d, want 401", name, c)
+		if c, _ := get(exe, tk); c != 404 {
+			t.Fatalf("%s: exe %d, want 404 (nothing staged yet)", name, c)
 		}
 	}
 	if c, _ := get(script, tok.Token); c != 404 {
@@ -88,6 +91,9 @@ func TestWindowsBootstrap(t *testing.T) {
 	}
 	if c, b := get(exe, tok.Token); c != 200 || string(b) != string(bin) {
 		t.Fatalf("exe: %d", c)
+	}
+	if c, b := get(exe, ""); c != 200 || string(b) != string(bin) {
+		t.Fatalf("exe without a token: %d", c)
 	}
 	if c, _ := get("/api/agent-setup/bootstrap/files/other.bin", tok.Token); c != 404 {
 		t.Fatalf("only pmagent.exe may be served, got %d", c)

@@ -142,7 +142,7 @@ func (r *requestRun) fetchWingetPortable(a acqrequest.App, arch string, m *acqui
 	}
 	_, err = acquire.FetchURL(r.ctx, acquire.FetchURLOptions{URL: in.URL, SHA256: got.sha256, FileName: filepath.Base(got.path), PackageID: wingetPackageID(a.WingetID, a.Version, arch),
 		Title: title + " " + ver, Vendor: pub, Kind: manifest.KindPortable, PackageName: name, OS: "windows",
-		Version: ver, Severity: "important", ReleaseDate: releaseDate(in), Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc,
+		Version: ver, Severity: "important", ReleaseDate: releaseDate(in), Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc, MinBuild: in.MinBuild(),
 		Portable: po, Archive: got.archive, FromZip: got.zip,
 		Verified: "sha256(winget manifest " + murl + ")" + zipVerified(got.zip, got.archive) + "+authenticode(" + signer + ")", VendorSignature: &vs,
 		VerifyPayload: func(string) error {
@@ -237,7 +237,7 @@ func (r *requestRun) fetchWingetMsix(a acqrequest.App, arch string, m *acquire.W
 	}
 	_, err = acquire.FetchURL(r.ctx, acquire.FetchURLOptions{URL: in.URL, SHA256: got.sha256, FileName: filepath.Base(got.path), PackageID: wingetPackageID(a.WingetID, a.Version, arch),
 		Title: title + " " + ident.Version, Vendor: pub, Kind: manifest.KindMsix, PackageName: name, OS: "windows",
-		Version: ident.Version, Severity: "important", ReleaseDate: releaseDate(in), Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc,
+		Version: ident.Version, Severity: "important", ReleaseDate: releaseDate(in), Arch: arch, OutDir: r.downloads, SpecPath: r.spec, HTTP: r.hc, MinBuild: in.MinBuild(),
 		Msix: mx, Verified: verified, VendorSignature: vs})
 	return err
 }

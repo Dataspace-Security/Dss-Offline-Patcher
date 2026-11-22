@@ -169,9 +169,10 @@ func TestSendMailTimeout(t *testing.T) {
 	smtpTimeout = 300 * time.Millisecond
 	defer func() { smtpTimeout = old }()
 	start := time.Now()
-	err = sendMail(ln.Addr().String(), "pm@corp", []string{"ops@corp"}, store.Alert{Severity: "critical", Kind: "k", Message: "m"})
+	subject, body := alertMail(store.Alert{Severity: "critical", Kind: "k", Message: "m"}, "")
+	err = (&mailer{addr: ln.Addr().String(), from: "pm@corp"}).send([]string{"ops@corp"}, subject, body)
 	if err == nil || time.Since(start) > 5*time.Second {
-		t.Fatalf("sendMail to a stalled relay: err=%v after %v", err, time.Since(start))
+		t.Fatalf("mail to a stalled relay: err=%v after %v", err, time.Since(start))
 	}
 }
 

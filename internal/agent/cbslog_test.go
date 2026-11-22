@@ -120,3 +120,21 @@ func TestCbsLogPathFor(t *testing.T) {
 		t.Errorf("no such log: expected empty path, got %q", got)
 	}
 }
+
+func TestWusaEventTail(t *testing.T) {
+	out := "Event[0]:\r\n  Log Name: Setup\r\n  Source: Microsoft-Windows-WUSA\r\n  Event ID: 3\r\n  Level: Error\r\n  Description: \r\nWindows update  could not be installed because of error 2149842967 \"\" (Command line: \"wusa.exe x.msu /quiet\")\r\n\r\n" +
+		"Event[1]:\r\n  Level: Error\r\n  Description: second   error\r\n" +
+		"Event[2]:\r\n  Description: third\r\n"
+	got := wusaEventTail(out)
+	want := "Windows update could not be installed because of error 2149842967 \"\" (Command line: \"wusa.exe x.msu /quiet\")\nsecond error"
+	if got != want {
+		t.Fatalf("got %q", got)
+	}
+	if wusaEventTail("") != "" || wusaEventTail("No events") != "" {
+		t.Fatal("no events")
+	}
+	long := "Event[0]:\n Description: " + strings.Repeat("x", 500)
+	if g := wusaEventTail(long); len(g) != 250 || !strings.HasSuffix(g, "...") {
+		t.Fatalf("long: %d", len(g))
+	}
+}

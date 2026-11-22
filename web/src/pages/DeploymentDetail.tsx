@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, enc } from "../api";
 import { paths } from "../paths";
-import { useCan } from "../auth";
+import { personName, useCan } from "../auth";
 import { ApprovalPanel, DeploymentStatePill } from "../components/DeploymentApproval";
 import { KindTag, TargetDetailText, isAgentTooOld, isExePackage, rollbackBlocker, signerText } from "../components/exeParts";
 import { fetchPolicy, isAgentPackage } from "../components/patchPlan";
@@ -151,6 +151,18 @@ export default function DeploymentDetailPage() {
       </PageHeader>
       <ErrorBanner error={error} />
       <ApprovalPanel d={d} policy={policy.data} onChanged={reload} />
+      {d.prereq_of && d.state !== "pending_approval" && (
+        <div className="banner banner-info">
+          Installs a prerequisite (checkpoint update) of deployment <Link to={`/deployments/${enc(d.prereq_of)}`}>{d.prereq_of}</Link>; it was approved together with it.
+        </div>
+      )}
+      {(d.prereq_deployments ?? []).length > 0 && d.state !== "pending_approval" && (
+        <div className="banner banner-info">
+          Its prerequisite checkpoint update is deployed by{" "}
+          {(d.prereq_deployments ?? []).map((id, i) => <span key={id}>{i > 0 && ", "}<Link to={`/deployments/${enc(id)}`}>{id}</Link></span>)}.
+          {" "}Endpoints wait for it before this update installs.
+        </div>
+      )}
       {d.state_reason && d.state !== "rejected" && d.state !== "pending_approval" && (
         <div className={`banner ${d.state === "paused" || d.state === "cancelled" ? "banner-warn" : "banner-info"}`}>
           <b>{d.state}:</b> {d.state_reason}
@@ -284,7 +296,16 @@ export default function DeploymentDetailPage() {
             ["Health checks", (d.health_checks ?? []).length
               ? (d.health_checks.map((c, i) => <span key={i} className="tag">{c.type === "tcp_listening" ? `tcp :${c.name}` : `service ${c.name}`}</span>))
               : "none"],
-            ["Created", <><Time value={d.created_at} /> by {d.created_by}</>],
+            ["Pushed by", <><b>{personName(d.created_by)}</b> · <Time value={d.created_at} /></>],
+            ...((d.approvals ?? []).length > 0 ? [["Approved by", (
+              <div>
+                {(d.approvals ?? []).map((a, i) => (
+                  <div key={`${a.by}-${i}`}><b>{personName(a.by)}</b> <span className="muted">· <Time value={a.at} hideRel /></span>{a.reason && <div className="cell-sub">“{a.reason}”</div>}</div>
+                ))}
+              </div>
+            )] as [string, ReactNode]] : []),
+            ...(d.activated_at ? [["Started", <Time value={d.activated_at} />] as [string, ReactNode]] : []),
+            ...(d.rejected_by ? [["Rejected by", <><b>{personName(d.rejected_by)}</b>{d.rejected_at && <> · <Time value={d.rejected_at} /></>}</>] as [string, ReactNode]] : []),
             ["Updated", <Time value={d.updated_at} />],
           ]} />
           <div className="panel-foot"><Link to={paths.audit({ object_id: d.deployment_id })}>Audit trail →</Link></div>

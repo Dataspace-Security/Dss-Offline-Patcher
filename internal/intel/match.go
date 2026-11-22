@@ -15,6 +15,7 @@ type Item struct {
 	ID      string // KB number, MSI product code or uninstall-registry key name
 	Name    string // display name
 	Version string // display version
+	Scope   string // "user": a per-user install (user hive); "" machine-wide
 }
 
 // Endpoint is what the matcher needs to know about one machine.
@@ -44,6 +45,9 @@ type AppUpdate struct {
 	LatestVersion    string `json:"latest_version"`
 	MatchedBy        string `json:"matched_by"` // product_code | name
 	ProductCode      string `json:"product_code,omitempty"`
+	// Installer: how the installed copy was installed (InstallerTech), so
+	// the update is acquired in the same technology and replaces it.
+	Installer string `json:"installer,omitempty"`
 	// Target: the installed version that counts as current (ARPMax when the
 	// index has it, else LatestVersion). Not part of the JSON form.
 	Target string `json:"-"`
@@ -188,6 +192,7 @@ func (ix *Index) Match(ep Endpoint) Result {
 		if strings.HasPrefix(it.ID, "{") {
 			u.ProductCode = it.ID
 		}
+		u.Installer = InstallerTech(it)
 		if it.Version == "" || CompareVersions(it.Version, target) >= 0 {
 			res.Current++
 			res.CurrentApps = append(res.CurrentApps, u)
@@ -346,21 +351,62 @@ func (ix *Index) sameAppByName(cands []int) int {
 	return best
 }
 
+// Installed technologies (InstallerTech).
+const (
+	TechMSI  = "msi"  // Windows Installer product (key named by its product code)
+	TechInno = "inno" // Inno Setup (uninstall key "<AppId>_is1")
+	TechEXE  = "exe"  // another machine-wide EXE installer
+	TechUser = "user" // a per-user install
+	TechMSIX = "msix" // an MSIX / Store package
+)
+
+// InstallerTech is how an installed Windows app was installed, from its
+// inventory entry, "" for non-Windows items. Updating it with an installer
+// of another technology fails (MSI over an EXE install: 1603) or adds a
+// second copy next to it.
+func InstallerTech(it Item) string {
+	switch {
+	case it.Kind == "appx":
+		return TechMSIX
+	case it.Kind != "product":
+		return ""
+	case it.Scope == "user":
+		return TechUser
+	case strings.HasPrefix(it.ID, "{"):
+		return TechMSI
+	case strings.HasSuffix(strings.ToLower(it.ID), "_is1"):
+		return TechInno
+	}
+	return TechEXE
+}
+
 var (
 	parenRe   = regexp.MustCompile(`\([^)]*\)`)
 	versionRe = regexp.MustCompile(`\bv?\d+(\.\d+)+\b`)
-	archRe    = regexp.MustCompile(`\b(x64|x86|amd64|arm64|64-bit|32-bit|64 bit|32 bit|win64|win32)\b`)
-	nonAlnum  = regexp.MustCompile(`[^\p{L}\p{N}]+`) // keep letters of every script
+	// Java's version styles keep the Java line (Java 17 and Java 21 are
+	// different apps, installed side by side): "21.0.5+11" → "21",
+	// "8u432-b06" → "8", and "Java 8 Update 431" → "Java 8".
+	javaBuildRe  = regexp.MustCompile(`\b(\d+)(\.\d+)+\+\d+\b`)
+	javaUpdateRe = regexp.MustCompile(`\b(\d+)u\d+(-b\d+)?\b`)
+	updateNRe    = regexp.MustCompile(`\bupdate \d+\b`)
+	archRe       = regexp.MustCompile(`\b(x64|x86|amd64|arm64|64-bit|32-bit|64 bit|32 bit|win64|win32)\b`)
+	nonAlnum     = regexp.MustCompile(`[^\p{L}\p{N}]+`) // keep letters of every script
 )
 
 // Normalize reduces a display name to letters and digits without versions,
 // architecture or parenthetical qualifiers, in the spirit of winget's
 // normalised names: "Mozilla Firefox (x64 en-US)" → "mozillafirefox",
 // "7-Zip 24.08 (x64)" → "7zip". winget's own "(X64)" suffixes are dropped too.
+// Java's version styles are versions too: "Java 8 Update 431 (64-bit)" →
+// "java8", "Eclipse Temurin JDK with Hotspot 21.0.5+11 (x64)" →
+// "eclipsetemurinjdkwithhotspot21", "… 8u432-b06 (x64)" → "…hotspot8".
 func Normalize(s string) string {
 	s = strings.ToLower(s)
 	s = parenRe.ReplaceAllString(s, " ")
+	s = javaBuildRe.ReplaceAllString(s, " $1 ")
 	s = versionRe.ReplaceAllString(s, " ")
+	s = javaUpdateRe.ReplaceAllString(s, " $1 ")
+	s = updateNRe.ReplaceAllString(s, " ")
 	s = archRe.ReplaceAllString(s, " ")
 	return nonAlnum.ReplaceAllString(s, "")
 }

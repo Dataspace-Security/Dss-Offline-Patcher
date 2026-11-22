@@ -116,6 +116,11 @@ func New(cfg *Config, st *store.Store, rp *repo.Repo, ui fs.FS, log *slog.Logger
 	if cfg.PublicTLS != nil {
 		s.pub = newPublicCert(cfg.PublicTLS, log)
 	}
+	if cfg.Notify != nil {
+		if err := validateNotify(cfg.Notify.settings(cfg)); err != nil {
+			log.Warn("pmserver.json notify block has a problem; alert notifications may fail", slog.String("err", err.Error()))
+		}
+	}
 	cfg.LogAuthMode(log)
 	return s, nil
 }
@@ -311,6 +316,8 @@ func (s *Server) Handler() http.Handler {
 	admin(viewer, "GET /api/reports/compliance.csv", s.complianceCSV)
 	admin(viewer, "GET /api/reports/endpoints.csv", s.endpointsCSV)
 	admin(viewer, "GET /api/reports/targets.csv", s.targetsCSV)
+	admin(viewer, "GET /api/reports/deployments", s.deploymentsReport)
+	admin(viewer, "GET /api/reports/deployments.csv", s.deploymentsCSV)
 	admin(viewer, "GET /api/reports/profile", s.getReportProfile)
 	admin(adm, "PUT /api/reports/profile", s.putReportProfile)
 	admin(viewer, "GET /api/reports/profile/history", s.reportProfileHistory)
@@ -324,6 +331,11 @@ func (s *Server) Handler() http.Handler {
 	admin(viewer, "GET /api/audit.pdf", s.auditPDF)
 	admin(viewer, "GET /api/alerts", s.listAlerts)
 	admin(user, "POST /api/alerts/{id}/ack", s.ackAlert)
+	// Alert notifications (e-mail, SMS, webhook inside the zone): super admin.
+	admin(store.RoleSuperAdmin, "GET /api/notifications/settings", s.getNotifySettings)
+	admin(store.RoleSuperAdmin, "PUT /api/notifications/settings", s.putNotifySettings)
+	admin(store.RoleSuperAdmin, "POST /api/notifications/test", s.testNotification)
+	admin(store.RoleSuperAdmin, "GET /api/notifications/deliveries", s.listNotifyDeliveries)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	admin(viewer, "GET /api/packages", s.listPackages)
 	admin(viewer, "GET /api/packages/{id}", s.getPackage)
@@ -334,6 +346,8 @@ func (s *Server) Handler() http.Handler {
 	admin(viewer, "GET /api/endpoints/{id}", s.getEndpoint)
 	admin(viewer, "GET /api/endpoints/{id}/available", s.availableFor)
 	admin(viewer, "GET /api/endpoints/{id}/updates", s.endpointUpdates)
+	admin(viewer, "GET /api/endpoints/{id}/history", s.endpointHistory)
+	admin(viewer, "GET /api/endpoints/{id}/history.csv", s.endpointHistoryCSV)
 	admin(viewer, "GET /api/updates", s.fleetUpdates)
 	admin(viewer, "GET /api/intel", s.intelStatus)
 	// The Library (everything that could be imported) is the vendor's tool.

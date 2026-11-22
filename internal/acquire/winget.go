@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"offpatch/internal/manifest"
@@ -54,6 +55,12 @@ type WingetInstaller struct {
 	SHA256              string // lower-case hex
 	ProductCode         string
 	ReleaseDate         string
+	// MinimumOSVersion: the oldest Windows version it installs on
+	// ("10.0.19041.0"); MinBuild reads the build from it.
+	MinimumOSVersion string
+	// PackageDependencies: winget ids of packages it needs first
+	// (Dependencies.PackageDependencies), e.g. a VC++ runtime.
+	PackageDependencies []string
 	ARP                 []WingetARPEntry
 	// NestedInstallerFiles: the RelativeFilePath of each file named in the
 	// zip, as the manifest writes it; NestedAliases their
@@ -184,7 +191,7 @@ func ParseWingetManifest(b []byte) (*WingetManifest, error) {
 	}
 	def := WingetInstaller{InstallerType: str(root, "InstallerType"), NestedInstallerType: str(root, "NestedInstallerType"),
 		Scope: str(root, "Scope"), Locale: str(root, "InstallerLocale"), ProductCode: str(root, "ProductCode"),
-		ReleaseDate: str(root, "ReleaseDate"), ARP: arpEntries(root), NestedInstallerFiles: nestedFiles(root, "RelativeFilePath"),
+		ReleaseDate: str(root, "ReleaseDate"), MinimumOSVersion: str(root, "MinimumOSVersion"), PackageDependencies: packageDeps(root), ARP: arpEntries(root), NestedInstallerFiles: nestedFiles(root, "RelativeFilePath"),
 		NestedAliases: nestedFiles(root, "PortableCommandAlias"), Commands: strList(root, "Commands"), PackageFamilyName: str(root, "PackageFamilyName")}
 	var err2 error
 	if def.Switches, def.SuccessCodes, def.ReturnCodes, def.UnsupportedArch, err2 = exeFields(root); err2 != nil {
@@ -205,7 +212,7 @@ func ParseWingetManifest(b []byte) (*WingetManifest, error) {
 		in.SHA256 = strings.ToLower(str(im, "InstallerSha256"))
 		for f, dst := range map[string]*string{"InstallerType": &in.InstallerType, "NestedInstallerType": &in.NestedInstallerType,
 			"Scope": &in.Scope, "InstallerLocale": &in.Locale, "ProductCode": &in.ProductCode, "ReleaseDate": &in.ReleaseDate,
-			"PackageFamilyName": &in.PackageFamilyName} {
+			"PackageFamilyName": &in.PackageFamilyName, "MinimumOSVersion": &in.MinimumOSVersion} {
 			if s := str(im, f); s != "" {
 				*dst = s
 			}
@@ -218,6 +225,9 @@ func ParseWingetManifest(b []byte) (*WingetManifest, error) {
 		}
 		if c := strList(im, "Commands"); c != nil {
 			in.Commands = c
+		}
+		if d := packageDeps(im); d != nil {
+			in.PackageDependencies = d
 		}
 		sw, succ, codes, unsup, err := exeFields(im)
 		if err != nil {
@@ -274,6 +284,27 @@ func nestedFiles(m map[string]any, field string) []string {
 }
 
 // strList reads a list of strings (nil when the key is absent).
+// packageDeps reads Dependencies.PackageDependencies[].PackageIdentifier.
+func packageDeps(m map[string]any) []string {
+	d, ok := m["Dependencies"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	list, ok := d["PackageDependencies"].([]any)
+	if !ok {
+		return nil
+	}
+	out := []string{}
+	for _, it := range list {
+		if e, ok := it.(map[string]any); ok {
+			if id := str(e, "PackageIdentifier"); id != "" {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
 func strList(m map[string]any, k string) []string {
 	list, ok := m[k].([]any)
 	if !ok {
@@ -458,4 +489,21 @@ func dedupe(in []string) []string {
 		}
 	}
 	return out
+}
+
+// MinBuild is the Windows build MinimumOSVersion names ("10.0.19041.0" →
+// 19041), 0 when it names none or only Windows 10 RTM and earlier (10240:
+// every supported Windows has it). Endpoints on an older build are then
+// "not applicable" instead of failing the install (B2: Notion's MSIX needs
+// 19041).
+func (in WingetInstaller) MinBuild() int {
+	f := strings.Split(strings.TrimSpace(in.MinimumOSVersion), ".")
+	if len(f) < 3 || f[0] != "10" {
+		return 0
+	}
+	b, err := strconv.Atoi(f[2])
+	if err != nil || b <= 10240 || b > 1<<20 {
+		return 0
+	}
+	return b
 }

@@ -38,11 +38,30 @@ func withMSILog(r Result, logPath string) Result {
 	if tail == "" {
 		return r
 	}
-	if reason := knownConflictReason(r.ExitCode, tail); reason != "" {
+	if downgradeBlocked(r.ExitCode, tail) {
+		// Nothing to do: the machine already runs a newer version (e.g.
+		// Node.js "Current" installed, the "LTS" package offered).
+		r.State = "not_applicable"
+		r.Detail = newerInstalled
+	} else if reason := knownConflictReason(r.ExitCode, tail); reason != "" {
 		r.Detail = reason
 	}
 	r.Detail += msiLogHeader + tail
 	return r
+}
+
+// newerInstalled is the not_applicable detail of an MSI whose downgrade
+// guard stopped it.
+const newerInstalled = "newer version installed: the MSI's downgrade guard stopped it, so nothing was changed"
+
+// downgradeRe matches the message of an MSI downgrade guard: WiX's
+// MajorUpgrade default ("A newer version of [ProductName] is already
+// installed.") and its common rewordings ("A later version of Node.js is
+// already installed. Setup will now exit.").
+var downgradeRe = regexp.MustCompile(`(?i)\ba (newer|later|higher) version of .{1,120}? is already installed`)
+
+func downgradeBlocked(exitCode int, tail string) bool {
+	return uint32(exitCode) == 1603 && downgradeRe.MatchString(tail)
 }
 
 // knownConflicts recognises a handful of LaunchConditions failures that the

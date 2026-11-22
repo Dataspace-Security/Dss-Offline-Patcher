@@ -20,6 +20,10 @@ import (
 // FileSuffix marks status reports in the drop directory.
 const FileSuffix = ".status.json"
 
+// CapInstallerHint: pmctl reads acqrequest.Installed.Installer (how the app
+// is installed on the endpoints) and picks the winget installer to match.
+const CapInstallerHint = "installer_hint"
+
 // Feed is the per-source result of one run.
 type Feed struct {
 	Type          string `json:"type"` // microsoft | app | intel | request
@@ -32,23 +36,27 @@ type Feed struct {
 
 // Report is what pmctl auto says about one run.
 type Report struct {
-	Version    int               `json:"version"`
-	Source     string            `json:"source"`
-	Host       string            `json:"host"`
-	Schedule   string            `json:"schedule,omitempty"` // human text from acquire.json
-	PmctlBuild string            `json:"pmctl_build,omitempty"`
-	StartedAt  string            `json:"started_at"`
-	FinishedAt string            `json:"finished_at"`
-	Outcome    string            `json:"outcome"` // ok | partial | failed
-	Error      string            `json:"error,omitempty"`
-	New        []string          `json:"new_packages"`
-	Skipped    int               `json:"already_sent"`
-	Superseded []string          `json:"skipped_superseded,omitempty"`
-	Failures   map[string]string `json:"failures"`
-	Warnings   []string          `json:"warnings,omitempty"`
-	BundleID   string            `json:"bundle_id,omitempty"`
-	Sent       bool              `json:"sent"`
-	Feeds      []Feed            `json:"feeds"`
+	Version    int    `json:"version"`
+	Source     string `json:"source"`
+	Host       string `json:"host"`
+	Schedule   string `json:"schedule,omitempty"` // human text from acquire.json
+	PmctlBuild string `json:"pmctl_build,omitempty"`
+	// Capabilities: request features this pmctl understands (CapInstallerHint).
+	// The server writes such a feature into requests only once every
+	// acquisition zone reports it: pmctl reads requests strictly.
+	Capabilities []string          `json:"capabilities,omitempty"`
+	StartedAt    string            `json:"started_at"`
+	FinishedAt   string            `json:"finished_at"`
+	Outcome      string            `json:"outcome"` // ok | partial | failed
+	Error        string            `json:"error,omitempty"`
+	New          []string          `json:"new_packages"`
+	Skipped      int               `json:"already_sent"`
+	Superseded   []string          `json:"skipped_superseded,omitempty"`
+	Failures     map[string]string `json:"failures"`
+	Warnings     []string          `json:"warnings,omitempty"`
+	BundleID     string            `json:"bundle_id,omitempty"`
+	Sent         bool              `json:"sent"`
+	Feeds        []Feed            `json:"feeds"`
 	// Items is the per-item outcome for every item named in an import
 	// request this run, so the console can say "Can't import: <reason>"
 	// on the exact row the operator clicked instead of a run-wide summary.

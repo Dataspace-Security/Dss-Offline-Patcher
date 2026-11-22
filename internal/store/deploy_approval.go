@@ -49,7 +49,8 @@ func othersMustApprove(n int) string {
 func (s *Store) ApplyDeploymentApprovalPolicy(ctx context.Context) error {
 	need := s.Policy.RequiredDeploymentApprovals()
 	return s.txChanged(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT deployment_id FROM deployments WHERE state='pending_approval' AND approvals_required>?`, need)
+		// Prerequisite deployments follow their parent (activatePrereqs).
+		rows, err := tx.QueryContext(ctx, `SELECT deployment_id FROM deployments WHERE state='pending_approval' AND approvals_required>? AND prereq_of=''`, need)
 		if err != nil {
 			return err
 		}
@@ -110,6 +111,9 @@ func pendingFor(ctx context.Context, tx *sql.Tx, actor, role, id, verb string) (
 	}
 	if d.State != "pending_approval" {
 		return d, Errf(ErrConflict, "deployment %s is %s; only a deployment waiting for approval can be %s", id, d.State, verb)
+	}
+	if d.PrereqOf != "" {
+		return d, Errf(ErrConflict, "deployment %s installs a prerequisite of deployment %s and is approved or rejected together with it; decide on %s", id, d.PrereqOf, d.PrereqOf)
 	}
 	if !CanApproveDeployments(role) {
 		return d, Errf(ErrForbidden, "only bank users and admins approve or reject deployments (your role: %s)", role)
@@ -256,13 +260,22 @@ func (s *Store) activateDeployment(ctx context.Context, tx *sql.Tx, d Deployment
 		Details: map[string]any{"approved_by": names, "created_by": d.CreatedBy, "operation": d.Operation, "approved_endpoints": scope}}); err != nil {
 		return err
 	}
+	what := map[bool]string{true: "Rollback", false: "Deployment"}[d.Operation == "rollback"]
+	if err := s.addEvent(tx, EventDeploymentActivated, "deployment", d.DeploymentID,
+		fmt.Sprintf("%s %q of %s (created by %s) was approved by %s and has started", what, d.Name, d.PackageID, trimUser(d.CreatedBy), strings.Join(names, " and ")),
+		map[string]any{"approved_by": names, "created_by": d.CreatedBy, "package_id": d.PackageID}); err != nil {
+		return err
+	}
 	if err := s.ensureTargetsForDeployment(ctx, tx, d.DeploymentID); err != nil {
 		return err
 	}
 	// Every target may already be terminal (e.g. verified because the
 	// inventory shows the package): completion is otherwise only evaluated
 	// on agent reports, which will never come.
-	return s.evaluateDeployment(ctx, tx, d.DeploymentID, false)
+	if err := s.evaluateDeployment(ctx, tx, d.DeploymentID, false); err != nil {
+		return err
+	}
+	return s.activatePrereqs(ctx, tx, d, approvals)
 }
 
 // RejectDeployment ends a deployment waiting for approval (state rejected).
@@ -286,6 +299,9 @@ func (s *Store) RejectDeployment(ctx context.Context, actor, role, id, reason st
 		}
 		if err := s.audit(tx, Ev{Actor: actor, Action: "deployment.rejected", ObjectType: "deployment", ObjectID: id, PackageID: d.PackageID,
 			Details: map[string]any{"reason": reason, "approvals_before": len(d.Approvals), "operation": d.Operation, "role": CanonicalRole(role)}}); err != nil {
+			return err
+		}
+		if err := s.endPrereqs(ctx, tx, id, "rejected", actor, reason); err != nil {
 			return err
 		}
 		out, err = getDeploymentCounted(ctx, tx, id)

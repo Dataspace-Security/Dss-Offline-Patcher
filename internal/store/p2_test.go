@@ -465,3 +465,29 @@ func TestHealthAfterRestartOnVerifiedTarget(t *testing.T) {
 		t.Error("plain report on a verified target accepted")
 	}
 }
+
+// PendingRestart counts only machines waiting for a restart (pending_reboot);
+// "installed" (waiting for the inventory to confirm it) is still in progress.
+func TestCompliancePendingRestart(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	addPackage(t, s, Package{PackageID: "Acme-3.0", Kind: "msi", Version: "3.0.0", PackageName: "Acme App", ProductCode: "{A}"})
+	for _, e := range []string{"e-1", "e-2", "e-3"} {
+		addEndpoint(t, s, e, []string{"pilot"}, acmeOld)
+	}
+	d, err := createApproved(s, ctx, "user:otto", NewDeployment{PackageID: "Acme-3.0", Name: "acme", Rings: []Ring{{Name: "all", Groups: []string{"all"}}}, MaxFailurePct: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.db.Exec(`UPDATE targets SET state='pending_reboot' WHERE deployment_id=? AND endpoint_id='e-1'`, d.DeploymentID)
+	s.db.Exec(`UPDATE targets SET state='installed' WHERE deployment_id=? AND endpoint_id='e-2'`, d.DeploymentID)
+	rep, err := s.Compliance(ctx, Thresholds{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range rep.Packages {
+		if p.PackageID == "Acme-3.0" && (p.Outstanding != 3 || p.PendingRestart != 1) {
+			t.Fatalf("outstanding %d, pending restart %d: want 3 and 1", p.Outstanding, p.PendingRestart)
+		}
+	}
+}

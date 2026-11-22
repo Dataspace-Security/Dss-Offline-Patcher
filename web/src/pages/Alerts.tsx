@@ -111,7 +111,9 @@ export default function Alerts() {
                   </td>
                   <td className="nowrap"><Time value={a.created_at} hideRel /><div className="cell-sub"><RelTime value={a.created_at} /></div></td>
                   <td className="nowrap">
-                    {resolved
+                    {resolved && a.acknowledged_by === "system:notify"
+                      ? <span title="An event recorded for notifications (e-mail, SMS, webhook); nothing to act on">event · notification only</span>
+                      : resolved
                       ? <><span title="The problem went away, so the alert closed itself">closed by itself</span> <RelTime value={a.resolved_at} /></>
                       : a.acknowledged_at
                       ? <>acknowledged <RelTime value={a.acknowledged_at} /><div className="cell-sub">{a.acknowledged_by}</div></>

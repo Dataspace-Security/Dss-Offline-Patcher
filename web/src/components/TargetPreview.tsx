@@ -66,7 +66,7 @@ const OUTCOME: Record<Outcome, { state: string; label: string }> = {
   install: { state: "pending", label: "will install (unless an exception covers it)" },
   install_later: { state: "pending", label: "will install when back online (unless an exception covers it)" },
   up_to_date: { state: "verified", label: "already up to date · skipped" },
-  not_installed: { state: "not_applicable", label: "app not installed · skipped" },
+  not_installed: { state: "not_applicable", label: "no matching install found · skipped" },
   not_applicable: { state: "not_applicable", label: "not applicable" },
   unknown: { state: "pending", label: "decided at its next check-in (no inventory yet)" },
 };

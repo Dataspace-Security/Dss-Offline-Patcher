@@ -33,6 +33,14 @@ const (
 	// CheckpointKB is the checkpoint cumulative update the download dialog
 	// lists next to KB when Server.Checkpoint is set.
 	CheckpointKB = "KB5043080"
+	// CheckpointUBR is the build.revision the checkpoint's own catalog title
+	// names.
+	CheckpointUBR = "19045.1742"
+
+	// SSUKB / SSUUpdateID: the servicing stack update of KB's month the
+	// catalog lists when Server.SSU is set (SetSSU).
+	SSUKB       = "KB5126999"
+	SSUUpdateID = "5ee5ee55-0000-4000-8000-000000000001"
 )
 
 // Server is a fake of the Microsoft endpoints.
@@ -51,6 +59,10 @@ type Server struct {
 	// catalog file name (set by SetCheckpoint).
 	Checkpoint     []byte
 	CheckpointName string
+	// SSU, if set, makes the catalog list a servicing stack update for KB's
+	// month and product (SSUKB) with this content; SSUName is its file name.
+	SSU     []byte
+	SSUName string
 	// Fail5xx makes the next n catalog/MSRC page requests answer 503.
 	Fail5xx int
 
@@ -92,6 +104,22 @@ func New(t testing.TB, fixtures string, payload []byte) *Server {
 			w.Write(bytes.ReplaceAll(search, []byte(">"+origSize+"<"), []byte(">"+strconv.Itoa(len(payload))+"<")))
 			return
 		}
+		s.mu.Lock()
+		ssu := s.SSU != nil
+		s.mu.Unlock()
+		if ssu && strings.Contains(r.URL.Query().Get("q"), "Servicing Stack Update") {
+			b := bytes.ReplaceAll(search, []byte("Cumulative Update"), []byte("Servicing Stack Update"))
+			b = bytes.ReplaceAll(b, []byte("KB5126657"), []byte(SSUKB))
+			w.Write(bytes.ReplaceAll(b, []byte(UpdateID), []byte(SSUUpdateID)))
+			return
+		}
+		if s.Checkpoint != nil && strings.Contains(r.URL.Query().Get("q"), strings.TrimPrefix(CheckpointKB, "KB")) {
+			// The checkpoint's own catalog row, whose title names the
+			// revision it brings (CheckpointUBR).
+			b := bytes.ReplaceAll(search, []byte("(KB5126657)"), []byte("("+CheckpointKB+") ("+CheckpointUBR+")"))
+			w.Write(bytes.ReplaceAll(b, []byte("KB5126657"), []byte(CheckpointKB)))
+			return
+		}
 		w.Write(noRes)
 	})
 	mux.HandleFunc("/DownloadDialog.aspx", func(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +131,19 @@ func New(t testing.TB, fixtures string, payload []byte) *Server {
 		s.mu.Lock()
 		s.DialogForm = r.PostForm.Get("updateIDs")
 		s.mu.Unlock()
+		s.mu.Lock()
+		ssuBody, ssuName := s.SSU, s.SSUName
+		s.mu.Unlock()
+		if ssuBody != nil && strings.Contains(r.PostForm.Get("updateIDs"), `"updateID":"`+SSUUpdateID+`"`) {
+			ssum := sha1.Sum(ssuBody)
+			page := strings.ReplaceAll(string(dialog), origURLBase+origFileName, s.URL+"/dl/"+ssuName)
+			page = strings.ReplaceAll(page, origFileName, ssuName)
+			page = strings.ReplaceAll(page, origDigest, base64.StdEncoding.EncodeToString(ssum[:]))
+			page = strings.ReplaceAll(page, UpdateID, SSUUpdateID)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write([]byte(page))
+			return
+		}
 		if !strings.Contains(r.PostForm.Get("updateIDs"), `"updateID":"`+UpdateID+`"`) {
 			http.NotFound(w, r)
 			return
@@ -127,11 +168,21 @@ func New(t testing.TB, fixtures string, payload []byte) *Server {
 		w.Write([]byte(page))
 	})
 	mux.HandleFunc("/ScopedViewInline.aspx", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("updateid") != UpdateID {
+		id := r.URL.Query().Get("updateid")
+		s.mu.Lock()
+		ssu := s.SSU != nil && id == SSUUpdateID
+		s.mu.Unlock()
+		if id != UpdateID && !ssu {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if ssu {
+			// The SSU's details: the main update's page under the SSU's id
+			// (its supersedes list stands in for older SSUs).
+			w.Write(bytes.ReplaceAll(bytes.ReplaceAll(details, []byte(UpdateID), []byte(SSUUpdateID)), []byte("KB5126657"), []byte(SSUKB)))
+			return
+		}
 		w.Write(details)
 	})
 	mux.HandleFunc("/dl/", func(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +198,8 @@ func New(t testing.TB, fixtures string, payload []byte) *Server {
 		s.mu.Lock()
 		if s.Checkpoint != nil && name == s.CheckpointName {
 			served = s.Checkpoint
+		} else if s.SSU != nil && name == s.SSUName {
+			served = s.SSU
 		} else if name != s.FileName {
 			served = nil
 		}
@@ -192,6 +245,16 @@ func (s *Server) SetCheckpoint(b []byte) {
 	defer s.mu.Unlock()
 	s.Checkpoint = b
 	s.CheckpointName = "windows11.0-" + strings.ToLower(CheckpointKB) + "-x64_" + hex.EncodeToString(sum[:]) + ".msu"
+}
+
+// SetSSU makes the catalog list a servicing stack update (SSUKB) for KB's
+// month with content b (see Server.SSU).
+func (s *Server) SetSSU(b []byte) {
+	sum := sha1.Sum(b)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.SSU = b
+	s.SSUName = "windows10.0-" + strings.ToLower(SSUKB) + "-x64_" + hex.EncodeToString(sum[:]) + ".msu"
 }
 
 // failing answers 503 to catalog/MSRC page requests while Fail5xx > 0.

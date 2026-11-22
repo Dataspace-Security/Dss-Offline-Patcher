@@ -41,6 +41,11 @@ type FetchKBOptions struct {
 	// (<KB>-<arch>); true means it was delivered earlier and is neither
 	// downloaded nor written to the spec again (it stays a prerequisite).
 	SkipPrerequisite func(packageID string) bool
+	// SSU: also package the same month's standalone servicing stack update
+	// as a prerequisite (NeedsStandaloneSSU: Windows Server 2016 and
+	// Windows 10 1607, build 14393, which still ship them monthly; their
+	// cumulative updates fail without a recent one).
+	SSU bool
 	// RecordUBR: write expected_ubr into the spec entry. Off by default:
 	// agents up to 0.6.2 refuse a bundle whose manifest has the field.
 	RecordUBR bool
@@ -180,9 +185,21 @@ func FetchKB(ctx context.Context, cat *Catalog, ms *MSRC, o FetchKBOptions) (*Fe
 		sup = append(sup, msrcSup...)
 	}
 	sup = filterKBs(sup, o.KB)
-	prereqs := make([]string, 0, len(checkpoints))
+	prereqs := make([]string, 0, len(checkpoints)+1)
 	for _, c := range checkpoints {
 		prereqs = append(prereqs, c.kb)
+	}
+	var ssu *Update
+	if o.SSU && osCumulativeUpdate(upd.Title) {
+		var why string
+		if ssu, why, err = findSSU(ctx, cat, o, upd.Title); err != nil {
+			return nil, err
+		}
+		if ssu == nil {
+			warn("%s: no %s servicing stack update packaged for %s %s (%s); endpoints need a recent one installed first", o.KB, titleMonth(upd.Title), o.Product, o.Arch, why)
+		} else if !slices.Contains(prereqs, ssu.KB()) {
+			prereqs = append(prereqs, ssu.KB())
+		}
 	}
 	// A checkpoint update is a prerequisite, never something this update
 	// replaces: keep it out of supersedes so nothing hides it.
@@ -256,11 +273,23 @@ func FetchKB(ctx context.Context, cat *Catalog, ms *MSRC, o FetchKBOptions) (*Fe
 			res.SkippedPrerequisites = append(res.SkippedPrerequisites, id)
 			continue
 		}
-		ce, err := fetchCheckpoint(ctx, cat.HTTP, o, upd, c, id, sev, rel)
+		ce, err := fetchCheckpoint(ctx, cat, o, upd, c, id, sev, rel, warn)
 		if err != nil {
 			return nil, fmt.Errorf("checkpoint update %s (prerequisite of %s): %w", c.kb, o.KB, err)
 		}
 		res.Prerequisites = append(res.Prerequisites, ce)
+	}
+	if ssu != nil {
+		id := ssu.KB() + "-" + o.Arch + strings.TrimPrefix(o.PackageID, o.KB+"-"+o.Arch)
+		if o.SkipPrerequisite != nil && o.SkipPrerequisite(id) {
+			res.SkippedPrerequisites = append(res.SkippedPrerequisites, id)
+		} else {
+			se, err := fetchSSU(ctx, cat, o, *ssu, id, sev, warn)
+			if err != nil {
+				return nil, fmt.Errorf("servicing stack update %s (prerequisite of %s): %w", ssu.KB(), o.KB, err)
+			}
+			res.Prerequisites = append(res.Prerequisites, se)
+		}
 	}
 	for _, ce := range res.Prerequisites {
 		if _, err := UpsertSpec(o.SpecPath, ce); err != nil {
@@ -309,43 +338,179 @@ func checkpointFiles(files []DownloadFile, main DownloadFile, kb string, warn fu
 	return out
 }
 
-func fetchCheckpoint(ctx context.Context, hc *http.Client, o FetchKBOptions, upd Update, c checkpointFile, id, sev, rel string) (SpecEntry, error) {
-	if c.SHA1 == "" && c.SHA256 == "" {
-		return SpecEntry{}, fmt.Errorf("catalog gave no hash for %s; refusing an unverifiable download", c.FileName)
-	}
-	dl, err := Download(ctx, hc, DownloadRequest{URL: c.URL, DestDir: o.OutDir, FileName: c.FileName, SHA1: c.SHA1, SHA256: c.SHA256, Progress: o.Progress})
+func fetchCheckpoint(ctx context.Context, cat *Catalog, o FetchKBOptions, upd Update, c checkpointFile, id, sev, rel string, warn func(string, ...any)) (SpecEntry, error) {
+	// The checkpoint's own catalog title names the build revision it brings
+	// (e.g. "(26100.1742)"), which is how the server verifies it on machines
+	// whose update history does not list it. The parent's title would name
+	// the parent's revision, so it is never used (B3 cause 3).
+	title := fmt.Sprintf("%s%s (prerequisite of %s)", manifest.CheckpointTitlePrefix, c.kb, o.KB)
+	ownTitle, err := checkpointCatalogTitle(ctx, cat, o, c.kb)
 	if err != nil {
 		return SpecEntry{}, err
+	}
+	if ownTitle != "" {
+		title = fmt.Sprintf("%s (checkpoint, prerequisite of %s)", ownTitle, o.KB)
+	} else {
+		warn("%s: no catalog row found for checkpoint %s; it verifies by its KB in the update history (or the update intelligence)", o.KB, c.kb)
+	}
+	e, size, sha, err := prereqEntry(ctx, cat, o, upd.ID, c.DownloadFile, c.kb, id, title, sev, rel, nil)
+	if err != nil {
+		return SpecEntry{}, err
+	}
+	if o.RecordUBR && ownTitle != "" {
+		e.ExpectedUBR = TitleUBR(ownTitle, o.MinBuild)
+	}
+	return e, ValidateEntry(e, size, sha)
+}
+
+// prereqEntry downloads and verifies a prerequisite .msu f (catalog update
+// catalogID) and builds its spec entry.
+func prereqEntry(ctx context.Context, cat *Catalog, o FetchKBOptions, catalogID string, f DownloadFile, kb, id, title, sev, rel string, supersedes []string) (SpecEntry, int64, string, error) {
+	if f.SHA1 == "" && f.SHA256 == "" {
+		return SpecEntry{}, 0, "", fmt.Errorf("catalog gave no hash for %s; refusing an unverifiable download", f.FileName)
+	}
+	dl, err := Download(ctx, cat.HTTP, DownloadRequest{URL: f.URL, DestDir: o.OutDir, FileName: f.FileName, SHA1: f.SHA1, SHA256: f.SHA256, Progress: o.Progress})
+	if err != nil {
+		return SpecEntry{}, 0, "", err
 	}
 	path, err := RelPath(o.SpecPath, dl.Path)
 	if err != nil {
-		return SpecEntry{}, err
+		return SpecEntry{}, 0, "", err
 	}
 	verified := []string{}
-	if c.SHA1 != "" {
+	if f.SHA1 != "" {
 		verified = append(verified, "sha1(catalog)")
 	}
-	if c.SHA256 != "" {
+	if f.SHA256 != "" {
 		verified = append(verified, "sha256(catalog)")
 	}
-	e := SpecEntry{
+	if supersedes == nil {
+		supersedes = []string{}
+	}
+	return SpecEntry{
 		PackageID:     id,
-		Title:         fmt.Sprintf("Checkpoint cumulative update %s (prerequisite of %s: %s)", c.kb, o.KB, upd.Title),
+		Title:         title,
 		Vendor:        "Microsoft",
 		Kind:          "msu",
-		KB:            c.kb,
+		KB:            kb,
 		Severity:      sev,
 		ReleaseDate:   rel,
-		Supersedes:    []string{},
+		Supersedes:    supersedes,
 		Applicability: manifest.Applicability{OS: "windows", Arch: o.Arch, MinBuild: o.MinBuild, MaxBuild: o.MaxBuild},
-		SourceURL:     c.URL,
+		SourceURL:     f.URL,
 		Path:          path,
 		Acquired: &Provenance{
-			At: time.Now().UTC().Format(time.RFC3339), Method: "catalog", CatalogUpdateID: upd.ID,
+			At: time.Now().UTC().Format(time.RFC3339), Method: "catalog", CatalogUpdateID: catalogID,
 			SHA1: dl.SHA1, SHA256: dl.SHA256, Size: dl.Size, Verified: strings.Join(verified, "+"),
 		},
+	}, dl.Size, dl.SHA256, nil
+}
+
+// NeedsStandaloneSSU: Windows releases whose cumulative updates still need a
+// separately published servicing stack update (Windows Server 2016 and
+// Windows 10 1607 / LTSB 2016, build 14393). Later releases combine the
+// SSU into the cumulative update.
+func NeedsStandaloneSSU(product string, build int) bool {
+	p := strings.ToLower(product)
+	return build == 14393 || strings.Contains(p, "server 2016") || strings.Contains(p, "version 1607")
+}
+
+// osCumulativeUpdate: a catalog title of a Windows cumulative update
+// ("2026-11 Cumulative Update for Windows Server 2016 for x64-based
+// Systems"), not a .NET Framework one or another update for that product:
+// only the Windows update needs the servicing stack update first.
+func osCumulativeUpdate(title string) bool {
+	return strings.Contains(strings.ToLower(title), "cumulative update for windows")
+}
+
+var titleMonthRe = regexp.MustCompile(`^(\d{4}-\d{2}) `)
+
+// titleMonth is the "2026-11" a catalog title starts with, "" if none.
+func titleMonth(title string) string {
+	if m := titleMonthRe.FindStringSubmatch(strings.TrimSpace(title)); m != nil {
+		return m[1]
 	}
-	return e, ValidateEntry(e, dl.Size, dl.SHA256)
+	return ""
+}
+
+// findSSU is the servicing stack update of the cumulative update's month
+// (title lcuTitle) for o's product and architecture. When there is none to
+// take, why says so: none listed, or several rows match (the candidates). A
+// failed search is an error.
+func findSSU(ctx context.Context, cat *Catalog, o FetchKBOptions, lcuTitle string) (ssu *Update, why string, err error) {
+	month := titleMonth(lcuTitle)
+	if month == "" {
+		return nil, "the cumulative update's title names no month", nil
+	}
+	sr, err := cat.Search(ctx, month+" Servicing Stack Update "+o.Product)
+	if err != nil {
+		return nil, "", fmt.Errorf("catalog search for the %s servicing stack update: %w", month, err)
+	}
+	var rows []Update
+	for _, u := range sr.Updates {
+		if titleMonth(u.Title) == month && u.KB() != "" && strings.Contains(strings.ToLower(u.Title), "servicing stack update") {
+			rows = append(rows, u)
+		}
+	}
+	if len(rows) == 0 {
+		return nil, "the catalog lists none for that month", nil
+	}
+	u, err := PickUpdate(rows, PickOptions{Product: o.Product, Arch: o.Arch, Match: "Servicing Stack Update"})
+	if err != nil {
+		return nil, err.Error(), nil // several or none for this product/arch: the candidates help narrow -product
+	}
+	return &u, "", nil
+}
+
+// fetchSSU downloads servicing stack update ssu as package id. Its
+// supersedes come from the catalog details, so a newer SSU marks the older
+// ones as covered on the server (otherwise each stays "needed" forever).
+func fetchSSU(ctx context.Context, cat *Catalog, o FetchKBOptions, ssu Update, id, sev string, warn func(string, ...any)) (SpecEntry, error) {
+	files, err := cat.DownloadLinks(ctx, ssu.ID)
+	if err != nil {
+		return SpecEntry{}, fmt.Errorf("catalog download links: %w", err)
+	}
+	f, err := pickFile(files, ssu.KB(), "")
+	if err != nil {
+		return SpecEntry{}, err
+	}
+	if !strings.EqualFold(filepath.Ext(f.FileName), ".msu") {
+		return SpecEntry{}, fmt.Errorf("%s is not an .msu", f.FileName)
+	}
+	rel, err := ssu.ReleaseDate()
+	if err != nil {
+		return SpecEntry{}, err
+	}
+	var sup []string
+	if det, err := cat.Details(ctx, ssu.ID); err != nil {
+		warn("%s: catalog details of servicing stack update %s unavailable (supersedes left empty): %v", o.KB, ssu.KB(), err)
+	} else {
+		sup = filterKBs(det.Supersedes, ssu.KB())
+	}
+	e, size, sha, err := prereqEntry(ctx, cat, o, ssu.ID, f, ssu.KB(), id, ssu.Title+" (prerequisite of "+o.KB+")", sev, rel, sup)
+	if err != nil {
+		return SpecEntry{}, err
+	}
+	return e, ValidateEntry(e, size, sha)
+}
+
+// checkpointCatalogTitle is the catalog title of checkpoint kb for the same
+// product and architecture, "" when the catalog has no single such row. A
+// failed search is an error (retried at the next run), not "no row": the
+// checkpoint would otherwise ship without its revision.
+func checkpointCatalogTitle(ctx context.Context, cat *Catalog, o FetchKBOptions, kb string) (string, error) {
+	sr, err := cat.Search(ctx, kb)
+	if err != nil {
+		return "", fmt.Errorf("catalog search for checkpoint %s: %w", kb, err)
+	}
+	if len(sr.Updates) == 0 {
+		return "", nil
+	}
+	u, err := PickUpdate(sr.Updates, PickOptions{KB: kb, Product: o.Product, Arch: o.Arch})
+	if err != nil {
+		return "", nil // no single row for this product: not an outage
+	}
+	return u.Title, nil
 }
 
 func pickFile(files []DownloadFile, kb, fileMatch string) (DownloadFile, error) {

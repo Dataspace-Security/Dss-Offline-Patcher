@@ -126,10 +126,14 @@ export type Deployment = NewDeployment & {
   counts: Partial<Record<TargetState, number>>;
   // Roles contract: 2-person approval of deployments and rollbacks (absent on older servers).
   approvals?: DeploymentApproval[] | null; approvals_required?: number;
-  rejected_by?: string; rejected_at?: string;
+  rejected_by?: string; rejected_at?: string; activated_at?: string;
   // Approved scope: endpoints fixed when the last approval activated it, and
   // endpoints that joined its groups afterwards and were left out.
   scope_endpoints?: number; scope_excluded?: number;
+  /** Installs a prerequisite (checkpoint update) of that deployment; approved or rejected together with it. */
+  prereq_of?: string;
+  /** On a parent: its prerequisite deployments. */
+  prereq_deployments?: string[] | null;
 };
 export type DeploymentApproval = { by: string; at: string; reason: string };
 export type Target = {
@@ -256,6 +260,7 @@ export type PackageReport = {
   received_at: string; approved_at: string; first_verified_at: string; p90_verified_at: string;
   targets: number; verified: number; outstanding: number; overdue: number; exceptions: number; pct_compliant: number;
   needed?: number; // P2: machines that need it (denominator), targeted or not
+  pending_restart?: number; // of outstanding: installed, waiting for a restart (pending_reboot)
   days_release_to_received: number; days_received_to_approved: number; days_approved_to_first_verified: number;
   days_release_to_90pct_verified: number; /* -1 = not reached */
 };
@@ -341,6 +346,8 @@ export type PackageFleet = {
   needed: number; endpoint_ids: string[]; hostnames: string[]; // endpoints that still need it (unchanged meaning)
   up_to_date: number;    // inventory shows it (or a superseding KB / newer version)
   not_installed: number; // third-party app not on the endpoint (never targeted)
+  /** Endpoints that have the app but run a Windows build older than this version's minimum: they keep their version. */
+  needs_newer_windows?: number;
   up_to_date_ids: string[]; not_installed_ids: string[]; // which endpoints those are
   deploying: number;     // targets pending..installed / pending_reboot in an active or paused deployment
   restart_needed?: number; // of those deploying: installed, waiting for a restart (pending_reboot)
@@ -420,4 +427,68 @@ export type LibraryPage = {
 };
 export type LibraryItemDetail = LibraryItem & {
   endpoints: { endpoint_id: string; hostname: string; installed_version: string; outdated: boolean }[];
+};
+
+// ---- Alert notifications (/api/notifications/*, super admin) ----
+// Secrets are write-only: GET says *_set, never returns them; on PUT an
+// absent secret keeps the stored one and "" clears it.
+
+export type NotifySeverity = "info" | "warning" | "critical";
+export type NotifyEmail = {
+  enabled: boolean; addr: string; from: string; to: string[];
+  username: string; password?: string; password_set?: boolean; password_file: string;
+  tls: "" | "starttls" | "implicit" | "none"; require_tls: boolean; ca_file: string; min_severity: "" | NotifySeverity;
+};
+export type NotifySMSHTTP = {
+  url: string; method: string; headers: Record<string, string> | null; auth_header: string;
+  auth_value?: string; auth_value_set?: boolean; auth_value_file: string;
+  body_template: string; content_type: string; ca_file: string;
+};
+export type NotifySMS = {
+  enabled: boolean; gateway: "" | "http" | "email"; recipients: string[]; min_severity: "" | NotifySeverity;
+  include_events: boolean; http?: NotifySMSHTTP;
+};
+export type NotifyWebhook = {
+  enabled: boolean; url: string; token?: string; token_set?: boolean; min_severity: "" | NotifySeverity; ca_file: string;
+};
+export type NotifySettings = {
+  console_url: string; min_severity: NotifySeverity; events: string[];
+  email?: NotifyEmail; sms?: NotifySMS; webhook?: NotifyWebhook;
+};
+export type NotifySettingsResponse = {
+  /** database = saved in the console; config_file = pmserver.json "notify" (saving here moves it to the database); none. */
+  source: "database" | "config_file" | "none";
+  updated_by?: string; updated_at?: string; warnings: string[];
+  default_console_url: string; known_events: { kind: string; label: string }[]; default_events: string[];
+  secrets_storable: boolean; default_sms_body: string;
+  settings: NotifySettings;
+};
+export type NotifyChannel = "email" | "sms" | "webhook";
+export type NotifyTestResult = { ok: boolean; channel: NotifyChannel; recipients: string[]; error?: string };
+export type AlertDelivery = {
+  alert_id: number; channel: NotifyChannel; status: "pending" | "delivered" | "skipped" | "failed"; attempts: number;
+  last_error: string; last_attempt_at: string; next_attempt_at: string; delivered_at: string;
+  kind?: string; severity?: NotifySeverity; message?: string; alert_created_at?: string;
+};
+
+/** GET /api/reports/deployments: who pushed each patch and who approved it (accountability). */
+export type DeploymentRecord = {
+  deployment_id: string; name: string; package_id: string; title: string; kb: string; version: string; severity: string;
+  operation: string; state: string; emergency: boolean; justification: string;
+  created_by: string; created_at: string;
+  approvals: Approval[];
+  package_approvals: Approval[];
+  activated_at: string; rejected_by: string; rejected_at: string; reject_reason: string;
+  targets: number; verified: number; failed: number; pending_reboot: number; in_progress: number;
+};
+
+/** GET /api/endpoints/{id}/history: every deployment that targeted a machine, newest first. */
+export type PatchHistoryEntry = {
+  deployment_id: string; deployment_name: string; deployment_state: string; operation: string;
+  package_id: string; title: string; kb: string; version: string; severity: string; kind: string;
+  state: string; ring: number; detail: string; exit_code: number; attempts: number; updated_at: string;
+  created_by: string; created_at: string; activated_at: string; approvals: Approval[];
+  installed_at: string; verified_at: string;
+  /** event: label of a note that is not a state change (health check, busy installer, unconfirmed install). */
+  timeline: { at: string; state: string; event?: string; actor: string; detail?: string; exit_code?: number }[];
 };

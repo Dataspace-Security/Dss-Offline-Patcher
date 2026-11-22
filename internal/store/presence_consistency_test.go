@@ -537,8 +537,28 @@ func TestTargetedBeforeInventoryAppAbsent(t *testing.T) {
 	if offered(res, chromeMSI.PackageID) {
 		t.Fatal("Chrome offered to a machine without Chrome")
 	}
-	if tg := targetOf(t, s, d.DeploymentID); tg.State != "not_applicable" || tg.Detail != notInstalledDetail {
+	if tg := targetOf(t, s, d.DeploymentID); tg.State != "not_applicable" || !strings.HasPrefix(tg.Detail, "no matching install found: this package updates \"Google Chrome\"") {
 		t.Fatalf("after inventory: %s (%s)", tg.State, tg.Detail)
+	}
+}
+
+// B2: "no matching install found" names the closest Apps & features entries,
+// so a name that did not match (e.g. an old Java) is visible.
+func TestNotInstalledNamesClosestEntries(t *testing.T) {
+	inv := []InventoryItem{
+		{Kind: "product", ID: "{26A24AE4-039D-4CA4-87B4-2F64180431F0}", Name: "Java 8 Update 431 (64-bit)", Version: "8.0.4310.10"},
+		{Kind: "product", ID: "Notion", Name: "Notion 4.2.0", Version: "4.2.0", Scope: "user"},
+		{Kind: "kb", ID: "KB5001", Name: "Java"},
+	}
+	got := notInstalledFor(Package{Kind: "msi", PackageName: "Java(TM) SE Runtime"}, inv)
+	if !strings.Contains(got, `updates "Java(TM) SE Runtime"`) || !strings.Contains(got, `closest entries: "Java 8 Update 431 (64-bit) 8.0.4310.10"`) {
+		t.Errorf("java: %s", got)
+	}
+	if got := notInstalledFor(Package{Kind: "msix", PackageName: "Notion"}, inv); !strings.Contains(got, `"Notion 4.2.0 4.2.0 (per user)"`) {
+		t.Errorf("notion: %s", got)
+	}
+	if got := notInstalledFor(Package{Kind: "msi"}, inv); got != notInstalledDetail {
+		t.Errorf("no name: %s", got)
 	}
 }
 
@@ -551,5 +571,18 @@ func TestRollbackPresentSeveralEntries(t *testing.T) {
 	}
 	if ok, why := rollbackPresent(inv, sevenZipEXE); !ok {
 		t.Fatalf("rollback present: %v %s", ok, why)
+	}
+}
+
+// Review fix: Java lines never match each other (Temurin 17 is not an old
+// Temurin 21), while updates within a line do.
+func TestJavaLinesStayApart(t *testing.T) {
+	t21, t21b := "Eclipse Temurin JDK with Hotspot 21.0.5+11 (x64)", "Eclipse Temurin JDK with Hotspot 21.0.6+7 (x64)"
+	t17 := "Eclipse Temurin JDK with Hotspot 17.0.12+7 (x64)"
+	if !SameAppName(t21, t21b) || SameAppName(t17, t21b) {
+		t.Errorf("temurin: same line %v, 17 vs 21 %v", SameAppName(t21, t21b), SameAppName(t17, t21b))
+	}
+	if !SameAppName("Java 8 Update 431 (64-bit)", "Java 8 Update 471 (64-bit)") {
+		t.Error("JRE 8 updates")
 	}
 }

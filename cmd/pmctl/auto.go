@@ -1121,7 +1121,8 @@ func sendStatus(c *autoConfig, rep *autoReport) error {
 		Error: rep.Error, New: rep.New, Skipped: rep.Skipped, Superseded: rep.Superseded, Failures: rep.Failures, Warnings: rep.Warnings,
 		BundleID: rep.BundleID, Sent: rep.Sent, Feeds: rep.Feeds, Items: rep.Items,
 		PolicyVersion: rep.PolicyVersion, PolicySHA256: rep.PolicySHA256, PolicyEditedBy: rep.PolicyEditedBy, PolicyAppliedAt: rep.PolicyAppliedAt,
-		PolicyError: rep.PolicyError, PolicySignature: rep.PolicySignature, Sources: rep.Sources, Defaults: rep.Defaults, RunRequest: rep.RunRequest}
+		PolicyError: rep.PolicyError, PolicySignature: rep.PolicySignature, Sources: rep.Sources, Defaults: rep.Defaults, RunRequest: rep.RunRequest,
+		Capabilities: []string{acqstatus.CapInstallerHint}}
 	if r.Feeds == nil {
 		r.Feeds = []acqstatus.Feed{}
 	}

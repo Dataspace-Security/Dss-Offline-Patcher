@@ -13,6 +13,7 @@ import { Rollouts } from "../components/dashboard/Rollouts";
 import { SupplyChain, type AcquisitionOverview } from "../components/dashboard/SupplyChain";
 import { RecentActivity } from "../components/dashboard/RecentActivity";
 import { NeedsApproval } from "../components/dashboard/NeedsApproval";
+import { OsPatchStatus } from "../components/dashboard/OsPatchStatus";
 import { ComplianceTrend, DeploymentHistory } from "../components/dashboard/Trends";
 import { OutdatedApps, WindowsVersions } from "../components/dashboard/FleetMix";
 import type { FleetTrend } from "../components/dashboard/model";
@@ -79,6 +80,7 @@ export default function Overview() {
       )}
 
       <HeroRow summary={s} endpoints={eps.data} needs={needs.data} alerts={alerts.data} />
+      <OsPatchStatus deployments={deployments.data} packages={packages.data} />
       <NeedsApproval packages={packages.data} deployments={deployments.data} policy={policy.data} />
 
       {/* Named grid areas (dashboard.css): every row is filled at every width, so the grid has no holes. */}

@@ -1,0 +1,1072 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"mime/quotedprintable"
+	"net"
+	"net/http"
+	"net/mail"
+	"net/smtp"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"text/template"
+	"time"
+	"unicode/utf8"
+
+	"offpatch/internal/store"
+)
+
+// Operational alert notifications (docs/runbooks/10-alert-notifications.md).
+// Alerts go to systems INSIDE the isolated zone only: an internal SMTP
+// relay, an internal SMS gateway (HTTP or e-mail-to-SMS) and an internal
+// SIEM / chat webhook. No proxy is ever used, redirects are not followed,
+// and nothing here opens a path out of the zone.
+//
+// Settings come from the database (edited in the console, Settings →
+// Notifications) or, while none were saved there, from the pmserver.json
+// "notify" block. Saving in the console stores them in the database, which
+// then takes precedence over the file.
+
+// NotifyConfig is the pmserver.json "notify" block.
+type NotifyConfig struct {
+	SMTP         *SMTPFileConfig `json:"smtp"`
+	WebhookURL   string          `json:"webhook_url"` // internal SIEM / chat bridge
+	MinSeverity  string          `json:"min_severity"`
+	WebhookToken string          `json:"webhook_token"`
+	WebhookCA    string          `json:"webhook_ca_file"`
+	SMS          *SMSFileConfig  `json:"sms"`
+	// Events: operational events that notify (absent = the defaults).
+	Events     *[]string `json:"events"`
+	ConsoleURL string    `json:"console_url"`
+}
+
+// SMTPFileConfig is the internal mail relay. The password is never written
+// in pmserver.json: password_file names a file holding it.
+type SMTPFileConfig struct {
+	Addr         string   `json:"addr"` // internal relay host:port
+	From         string   `json:"from"`
+	To           []string `json:"to"`
+	Username     string   `json:"username"`
+	PasswordFile string   `json:"password_file"`
+	TLS          string   `json:"tls"` // starttls | implicit | none | "" (STARTTLS when offered)
+	RequireTLS   bool     `json:"require_tls"`
+	CAFile       string   `json:"ca_file"`
+	MinSeverity  string   `json:"min_severity"`
+}
+
+// SMSFileConfig is the SMS channel in pmserver.json (enabled when present).
+type SMSFileConfig struct {
+	Gateway       string                `json:"gateway"` // http | email
+	Recipients    []string              `json:"recipients"`
+	MinSeverity   string                `json:"min_severity"`
+	IncludeEvents bool                  `json:"include_events"`
+	HTTP          *store.SMSHTTPGateway `json:"http"`
+}
+
+var sevRank = map[string]int{"info": 1, "warning": 2, "critical": 3}
+
+func orDefault(v, d string) string {
+	if v == "" {
+		return d
+	}
+	return v
+}
+
+// Delivery retry policy: attempt n+1 waits notifyBackoff·2^(n-1) (at most
+// notifyBackoffMax); after notifyMaxAttempts the channel gives up on the
+// alert and raises notify_failed.
+var (
+	notifyMaxAttempts = 10
+	notifyBackoff     = 30 * time.Second
+	notifyBackoffMax  = time.Hour
+	// notifyBatch: undelivered alerts considered per round.
+	notifyBatch = 500
+)
+
+// settings converts the file block (paths relative to the config file).
+func (n *NotifyConfig) settings(c *Config) store.NotifySettings {
+	set := store.NotifySettings{MinSeverity: n.MinSeverity, ConsoleURL: n.ConsoleURL}
+	if n.Events != nil {
+		set.Events = append([]string{}, (*n.Events)...)
+	}
+	if m := n.SMTP; m != nil {
+		set.Email = &store.EmailChannel{Enabled: true, Addr: m.Addr, From: m.From, To: m.To, Username: m.Username,
+			PasswordFile: c.abs(m.PasswordFile), TLS: m.TLS, RequireTLS: m.RequireTLS, CAFile: c.abs(m.CAFile), MinSeverity: m.MinSeverity}
+	}
+	if m := n.SMS; m != nil {
+		sms := &store.SMSChannel{Enabled: true, Gateway: m.Gateway, Recipients: m.Recipients, MinSeverity: m.MinSeverity, IncludeEvents: m.IncludeEvents}
+		if m.HTTP != nil {
+			h := *m.HTTP
+			h.AuthValueFile, h.CAFile = c.abs(h.AuthValueFile), c.abs(h.CAFile)
+			sms.HTTP = &h
+		}
+		set.SMS = sms
+	}
+	if n.WebhookURL != "" {
+		set.Webhook = &store.WebhookChannel{Enabled: true, URL: n.WebhookURL, Token: n.WebhookToken, CAFile: c.abs(n.WebhookCA)}
+	}
+	return set
+}
+
+// Where the effective settings come from.
+const (
+	notifyFromDB   = "database"
+	notifyFromFile = "config_file"
+	notifyFromNone = "none"
+)
+
+func normalizeNotify(set *store.NotifySettings) {
+	set.MinSeverity = orDefault(set.MinSeverity, "warning")
+	if set.Events == nil {
+		set.Events = append([]string{}, store.DefaultNotifyEvents...)
+	}
+}
+
+// effectiveNotify: the database settings, else the pmserver.json block.
+func (s *Server) effectiveNotify(ctx context.Context) (store.NotifySettings, string, store.NotifyRecord, error) {
+	rec, ok, err := s.store.GetNotifySettings(ctx)
+	if err != nil {
+		return store.NotifySettings{}, "", rec, err
+	}
+	src := notifyFromDB
+	switch {
+	case ok:
+		// pmserver.json's inline webhook_token still applies to the same
+		// webhook when it could not be stored with the console settings
+		// (a server without an MFA key).
+		if w, f := rec.Settings.Webhook, s.cfg.Notify; w != nil && w.Token == "" && f != nil && f.WebhookToken != "" && f.WebhookURL == w.URL &&
+			s.cfg.abs(f.WebhookCA) == w.CAFile {
+			w.Token = f.WebhookToken
+		}
+	case s.cfg.Notify != nil:
+		rec.Settings, src = s.cfg.Notify.settings(s.cfg), notifyFromFile
+	default:
+		src = notifyFromNone
+	}
+	normalizeNotify(&rec.Settings)
+	return rec.Settings, src, rec, nil
+}
+
+// enabledChannels in delivery order.
+func enabledChannels(set store.NotifySettings) []string {
+	var out []string
+	if e := set.Email; e != nil && e.Enabled && e.Addr != "" {
+		out = append(out, store.ChannelEmail)
+	}
+	if m := set.SMS; m != nil && m.Enabled {
+		out = append(out, store.ChannelSMS)
+	}
+	if w := set.Webhook; w != nil && w.Enabled && w.URL != "" {
+		out = append(out, store.ChannelWebhook)
+	}
+	return out
+}
+
+// channelMin is the minimum severity a channel notifies.
+func channelMin(set store.NotifySettings, ch string) string {
+	switch ch {
+	case store.ChannelSMS:
+		if set.SMS != nil && set.SMS.MinSeverity != "" {
+			return set.SMS.MinSeverity
+		}
+		return "critical"
+	case store.ChannelEmail:
+		if set.Email != nil && set.Email.MinSeverity != "" {
+			return set.Email.MinSeverity
+		}
+	case store.ChannelWebhook:
+		if set.Webhook != nil && set.Webhook.MinSeverity != "" {
+			return set.Webhook.MinSeverity
+		}
+	}
+	return orDefault(set.MinSeverity, "warning")
+}
+
+// wants: does channel ch notify alert a? Operational events notify when
+// switched on (SMS only with include_events), whatever their severity;
+// every other alert when at or above the channel's minimum severity. A
+// notify_failed alert is never sent through the channel it is about.
+func wants(set store.NotifySettings, ch string, a store.Alert) bool {
+	if a.Kind == "notify_failed" && a.ObjectID == ch {
+		return false
+	}
+	if store.IsOperationalEvent(a.Kind) {
+		on := false
+		for _, k := range set.Events {
+			on = on || k == a.Kind
+		}
+		if ch == store.ChannelSMS {
+			return on && set.SMS != nil && set.SMS.IncludeEvents
+		}
+		return on
+	}
+	return sevRank[a.Severity] >= sevRank[channelMin(set, ch)]
+}
+
+// deliverAlerts runs one delivery round: every undelivered alert on every
+// enabled channel, independently. A channel that fails is not tried again
+// this round (an unreachable relay costs one timeout per round, not one per
+// alert) and waits with exponential back-off; after notifyMaxAttempts it
+// gives up on the alert and raises notify_failed. The alert's delivered flag
+// is set once every enabled channel delivered, skipped or gave up on it.
+func (s *Server) deliverAlerts(ctx context.Context) {
+	set, _, _, err := s.effectiveNotify(ctx)
+	if err != nil {
+		s.log.Error("notification settings", slog.String("err", err.Error()))
+		return
+	}
+	chans := enabledChannels(set)
+	var states map[int64]map[string]store.AlertDelivery
+	if len(chans) > 0 {
+		if states, err = s.store.DeliveryStates(ctx); err != nil {
+			s.log.Error("alert delivery states", slog.String("err", err.Error()))
+			return
+		}
+	}
+	r := deliveryRound{s: s, set: set, chans: chans, states: states, down: map[string]bool{}, worked: map[string]bool{}}
+	// Page through every undelivered alert, oldest first: a backlog larger
+	// than one batch is still worked through, and alerts waiting for their
+	// back-off (or on a channel that failed this round) cost no I/O.
+	for after := int64(0); ctx.Err() == nil; {
+		as, err := s.store.PendingAlerts(ctx, after, notifyBatch)
+		if err != nil {
+			s.log.Error("alerts", slog.String("err", err.Error()))
+			return
+		}
+		for _, a := range as {
+			if ctx.Err() != nil {
+				return
+			}
+			if len(chans) == 0 {
+				// Nothing configured: alerts are only shown in the console
+				// (and are not all sent later when a channel is configured).
+				s.store.MarkDelivered(ctx, a.ID)
+				continue
+			}
+			r.alert(ctx, a)
+		}
+		if len(as) < notifyBatch {
+			break
+		}
+		after = as[len(as)-1].ID
+	}
+	for ch := range r.worked {
+		if err := s.store.ChannelWorks(ctx, ch); err != nil {
+			s.log.Error("notify_failed resolve", slog.String("err", err.Error()))
+		}
+	}
+}
+
+// deliveryRound is the state of one deliverAlerts run.
+type deliveryRound struct {
+	s      *Server
+	set    store.NotifySettings
+	chans  []string
+	states map[int64]map[string]store.AlertDelivery
+	down   map[string]bool // failed this round: not tried again until the next
+	worked map[string]bool // delivered at least once this round
+}
+
+// alert delivers a on every enabled channel that has not finished with it.
+func (r *deliveryRound) alert(ctx context.Context, a store.Alert) {
+	s := r.s
+	final := true
+	for _, ch := range r.chans {
+		d := r.states[a.ID][ch]
+		switch d.Status {
+		case store.DeliveryDelivered, store.DeliverySkipped, store.DeliveryFailed:
+			continue
+		}
+		d.AlertID, d.Channel = a.ID, ch
+		now := s.store.Now().UTC()
+		if !wants(r.set, ch, a) {
+			d.Status, d.LastError = store.DeliverySkipped, ""
+			if err := s.store.RecordDelivery(ctx, d); err != nil {
+				s.log.Error("alert delivery", slog.String("err", err.Error()))
+				final = false
+			}
+			continue
+		}
+		if r.down[ch] || (d.NextAttemptAt != "" && now.Before(parseRFC3339(d.NextAttemptAt))) {
+			final = false
+			continue
+		}
+		sendErr := s.sendChannel(ctx, r.set, ch, a, "", &d.Sent)
+		d.Attempts++
+		d.LastAttemptAt = now.Format(time.RFC3339Nano)
+		if sendErr == nil {
+			d.Status, d.LastError, d.NextAttemptAt, d.DeliveredAt = store.DeliveryDelivered, "", "", d.LastAttemptAt
+			r.worked[ch] = true
+		} else {
+			r.down[ch] = true
+			d.LastError = truncateRunes(sendErr.Error(), 1000)
+			if d.Attempts >= notifyMaxAttempts {
+				d.Status, d.NextAttemptAt = store.DeliveryFailed, ""
+				s.log.Error("alert notification gave up", slog.String("channel", ch), slog.Int64("alert_id", a.ID), slog.Int("attempts", d.Attempts), slog.String("err", d.LastError))
+				if err := s.store.ChannelFailed(ctx, ch, d.LastError, d.Attempts); err != nil {
+					s.log.Error("notify_failed alert", slog.String("err", err.Error()))
+				}
+			} else {
+				d.Status = store.DeliveryPending
+				d.NextAttemptAt = store.BackoffUntil(now, d.Attempts, notifyBackoff, notifyBackoffMax).Format(time.RFC3339Nano)
+				final = false
+				s.log.Warn("alert notification failed; will retry", slog.String("channel", ch), slog.Int64("alert_id", a.ID), slog.Int("attempt", d.Attempts),
+					slog.String("next_attempt_at", d.NextAttemptAt), slog.String("err", d.LastError))
+			}
+		}
+		if err := s.store.RecordDelivery(ctx, d); err != nil {
+			s.log.Error("alert delivery", slog.String("err", err.Error()))
+			final = false
+		}
+	}
+	if final {
+		if err := s.store.MarkDelivered(ctx, a.ID); err != nil {
+			s.log.Error("alert delivered flag", slog.String("err", err.Error()))
+		}
+	}
+}
+
+func parseRFC3339(v string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, v)
+	return t
+}
+
+// sendChannel sends alert a through channel ch now. to overrides the
+// configured recipients (test sends). sent (may be nil) lists recipients
+// already reached by an earlier attempt on a channel that sends to each
+// recipient separately; they are skipped and new ones appended.
+func (s *Server) sendChannel(ctx context.Context, set store.NotifySettings, ch string, a store.Alert, to string, sent *[]string) error {
+	switch ch {
+	case store.ChannelEmail:
+		e := set.Email
+		if e == nil || e.Addr == "" {
+			return errors.New("e-mail is not configured (no SMTP relay)")
+		}
+		m, err := mailerFor(e)
+		if err != nil {
+			return err
+		}
+		rcpts := e.To
+		if to != "" {
+			rcpts = []string{to}
+		}
+		subject, body := alertMail(a, s.alertLink(set, a))
+		return m.send(rcpts, subject, body)
+	case store.ChannelSMS:
+		return s.sendSMS(ctx, set, a, to, sent)
+	case store.ChannelWebhook:
+		if set.Webhook == nil || set.Webhook.URL == "" {
+			return errors.New("the webhook is not configured")
+		}
+		return postWebhook(ctx, set.Webhook, a)
+	}
+	return fmt.Errorf("unknown channel %q", ch)
+}
+
+// ---- links ----
+
+// defaultConsoleURL: https://<server_name>:<port>, else the agent URL
+// (the server's internal address).
+func (s *Server) defaultConsoleURL() string {
+	if s.cfg.ServerName == "" {
+		return s.agentURL()
+	}
+	scheme := "https"
+	if s.cfg.InsecureHTTP {
+		scheme = "http"
+	}
+	_, port, err := net.SplitHostPort(s.cfg.Listen)
+	if err != nil || port == "443" {
+		return scheme + "://" + s.cfg.ServerName
+	}
+	return scheme + "://" + net.JoinHostPort(s.cfg.ServerName, port)
+}
+
+// alertLink is the console page of the alert's object (the Alerts page
+// when it has none).
+func (s *Server) alertLink(set store.NotifySettings, a store.Alert) string {
+	base := strings.TrimRight(orDefault(set.ConsoleURL, s.defaultConsoleURL()), "/")
+	if base == "" {
+		return ""
+	}
+	p := "/alerts"
+	esc := url.PathEscape
+	switch a.ObjectType {
+	case "deployment":
+		p = "/deployments/" + esc(a.ObjectID)
+	case "target":
+		if dep, _, ok := strings.Cut(a.ObjectID, "/"); ok {
+			p = "/deployments/" + esc(dep)
+		}
+	case "endpoint":
+		p = "/endpoints/" + esc(a.ObjectID)
+	case "package":
+		p = "/patches/catalog/" + esc(a.ObjectID)
+	case "bundle":
+		p = "/patches/imports"
+	case "exception":
+		p = "/deployments/exceptions"
+	case "notify":
+		p = "/settings/notifications"
+	}
+	return base + p
+}
+
+// ---- e-mail ----
+
+// smtpTimeout bounds one whole mail transaction (connect to QUIT).
+var smtpTimeout = 30 * time.Second
+
+// mailer sends through one SMTP relay.
+type mailer struct {
+	addr, from         string
+	username, password string
+	tlsMode            string // starttls | implicit | none | "" (STARTTLS when offered)
+	requireTLS         bool
+	roots              *x509.CertPool // nil = system roots
+}
+
+func mailerFor(e *store.EmailChannel) (*mailer, error) {
+	pw, err := secretOf(e.Password, e.PasswordFile)
+	if err != nil {
+		return nil, fmt.Errorf("SMTP password: %w", err)
+	}
+	roots, err := loadCAPool(e.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	return &mailer{addr: e.Addr, from: e.From, username: e.Username, password: pw, tlsMode: e.TLS, requireTLS: e.RequireTLS, roots: roots}, nil
+}
+
+// alertMail is the subject and plain-text body of an alert e-mail.
+func alertMail(a store.Alert, link string) (subject, body string) {
+	sev := strings.ToUpper(orDefault(a.Severity, "info"))
+	subject = fmt.Sprintf("[DSS Patcher %s] %s: %s", sev, a.Kind, truncateRunes(oneLine(a.Message), 120))
+	var b strings.Builder
+	b.WriteString(a.Message + "\n\n")
+	fmt.Fprintf(&b, "Severity: %s\n", sev)
+	fmt.Fprintf(&b, "Alert:    %s", a.Kind)
+	if a.ID > 0 {
+		fmt.Fprintf(&b, " (#%d)", a.ID)
+	}
+	b.WriteString("\n")
+	if a.ObjectType != "" || a.ObjectID != "" {
+		fmt.Fprintf(&b, "Object:   %s %s\n", a.ObjectType, a.ObjectID)
+	}
+	if a.CreatedAt != "" {
+		fmt.Fprintf(&b, "Raised:   %s\n", a.CreatedAt)
+	}
+	if link != "" {
+		fmt.Fprintf(&b, "\nOpen in the console: %s\n", link)
+	}
+	b.WriteString("\n-- \nDSS Patcher management server (isolated zone). Automated message; recipients are set in the console under Settings > Notifications.\n")
+	return subject, b.String()
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(strings.NewReplacer("\r", " ", "\n", " ").Replace(s)), " ")
+}
+
+func truncateRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	if n <= 3 {
+		return string(r[:n])
+	}
+	return string(r[:n-3]) + "..."
+}
+
+// buildMessage is a complete RFC 5322 message: Date, Message-ID and
+// MIME-Version headers (strict relays and DLP gateways reject mail
+// without them), an RFC 2047 encoded subject and a quoted-printable UTF-8
+// body.
+func buildMessage(from string, to []string, subject, body string, now time.Time) []byte {
+	var b bytes.Buffer
+	hdr := func(k, v string) { b.WriteString(k + ": " + oneLine(v) + "\r\n") }
+	hdr("Date", now.Format(time.RFC1123Z))
+	hdr("From", from)
+	hdr("To", strings.Join(to, ", "))
+	hdr("Subject", mime.QEncoding.Encode("utf-8", oneLine(subject)))
+	hdr("Message-ID", messageID(from, now))
+	hdr("MIME-Version", "1.0")
+	hdr("Content-Type", `text/plain; charset="utf-8"`)
+	hdr("Content-Transfer-Encoding", "quoted-printable")
+	hdr("Auto-Submitted", "auto-generated")
+	hdr("X-Mailer", "DSS Patcher")
+	b.WriteString("\r\n")
+	qp := quotedprintable.NewWriter(&b)
+	qp.Write([]byte(body))
+	qp.Close()
+	return b.Bytes()
+}
+
+func messageID(from string, now time.Time) string {
+	r := make([]byte, 8)
+	rand.Read(r)
+	domain := "dss-patcher.invalid"
+	if a, err := mail.ParseAddress(from); err == nil {
+		if _, d, ok := strings.Cut(a.Address, "@"); ok && d != "" {
+			domain = d
+		}
+	}
+	return fmt.Sprintf("<%d.%s@%s>", now.UnixNano(), hex.EncodeToString(r), domain)
+}
+
+func (m *mailer) send(to []string, subject, body string) error {
+	if len(to) == 0 {
+		return errors.New("no recipients")
+	}
+	from, err := mail.ParseAddress(m.from)
+	if err != nil {
+		return fmt.Errorf("from address %q: %w", m.from, err)
+	}
+	rcpts := make([]string, 0, len(to))
+	for _, t := range to {
+		a, err := mail.ParseAddress(t)
+		if err != nil {
+			return fmt.Errorf("recipient %q: %w", t, err)
+		}
+		rcpts = append(rcpts, a.Address)
+	}
+	host, _, err := net.SplitHostPort(m.addr)
+	if err != nil {
+		return fmt.Errorf("relay address %q (want host:port): %w", m.addr, err)
+	}
+	tc := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: m.roots}
+	dialer := &net.Dialer{Timeout: smtpTimeout}
+	deadline := time.Now().Add(smtpTimeout)
+	var conn net.Conn
+	if m.tlsMode == "implicit" {
+		dialer.Deadline = deadline
+		conn, err = tls.DialWithDialer(dialer, "tcp", m.addr, tc)
+	} else {
+		conn, err = dialer.Dial("tcp", m.addr)
+	}
+	if err != nil {
+		return fmt.Errorf("connect to %s: %w", m.addr, err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return fmt.Errorf("SMTP greeting from %s: %w", m.addr, err)
+	}
+	defer c.Close()
+	secure := m.tlsMode == "implicit"
+	if !secure && m.tlsMode != "none" {
+		if ok, _ := c.Extension("STARTTLS"); ok {
+			if err := c.StartTLS(tc); err != nil {
+				return fmt.Errorf("STARTTLS: %w", err)
+			}
+			secure = true
+		} else if m.tlsMode == "starttls" || m.requireTLS {
+			return fmt.Errorf("the relay %s does not offer STARTTLS, and TLS is required", m.addr)
+		}
+	}
+	if m.requireTLS && !secure {
+		return errors.New("TLS is required but tls is \"none\"")
+	}
+	if m.username != "" {
+		if !secure {
+			return errors.New("refusing to send the SMTP password without TLS (set tls to starttls or implicit)")
+		}
+		ok, mechs := c.Extension("AUTH")
+		if !ok {
+			return fmt.Errorf("the relay %s does not offer SMTP AUTH, but a username is set", m.addr)
+		}
+		auth, err := pickAuth(mechs, m.username, m.password, host)
+		if err != nil {
+			return err
+		}
+		if err := c.Auth(auth); err != nil {
+			return fmt.Errorf("SMTP AUTH as %s: %w", m.username, err)
+		}
+	}
+	if err := c.Mail(from.Address); err != nil {
+		return fmt.Errorf("MAIL FROM %s: %w", from.Address, err)
+	}
+	for _, r := range rcpts {
+		if err := c.Rcpt(r); err != nil {
+			return fmt.Errorf("RCPT TO %s: %w", r, err)
+		}
+	}
+	wc, err := c.Data()
+	if err != nil {
+		return fmt.Errorf("DATA: %w", err)
+	}
+	if _, err := wc.Write(buildMessage(m.from, to, subject, body, time.Now())); err != nil {
+		return fmt.Errorf("DATA: %w", err)
+	}
+	if err := wc.Close(); err != nil {
+		return fmt.Errorf("message refused: %w", err)
+	}
+	return c.Quit()
+}
+
+// pickAuth chooses PLAIN when offered, else LOGIN (Exchange).
+func pickAuth(mechs, user, pass, host string) (smtp.Auth, error) {
+	has := map[string]bool{}
+	for _, m := range strings.Fields(strings.ToUpper(mechs)) {
+		has[m] = true
+	}
+	switch {
+	case has["PLAIN"]:
+		return smtp.PlainAuth("", user, pass, host), nil
+	case has["LOGIN"]:
+		return &loginAuth{user: user, pass: pass, host: host}, nil
+	}
+	return nil, fmt.Errorf("the relay offers no supported AUTH mechanism (offered: %s; supported: PLAIN, LOGIN)", mechs)
+}
+
+// loginAuth is the SMTP AUTH LOGIN mechanism (draft-murchison-sasl-login),
+// which Microsoft Exchange offers instead of PLAIN. TLS only.
+type loginAuth struct {
+	user, pass, host string
+	step             int
+}
+
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if !server.TLS {
+		return "", nil, errors.New("refusing LOGIN authentication over an unencrypted connection")
+	}
+	if server.Name != a.host {
+		return "", nil, errors.New("wrong host name")
+	}
+	a.step = 0
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	a.step++
+	p := strings.ToLower(string(fromServer))
+	switch {
+	case strings.Contains(p, "password"):
+		return []byte(a.pass), nil
+	case strings.Contains(p, "user"):
+		return []byte(a.user), nil
+	case a.step == 1:
+		return []byte(a.user), nil
+	case a.step == 2:
+		return []byte(a.pass), nil
+	}
+	return nil, fmt.Errorf("unexpected LOGIN challenge %q", fromServer)
+}
+
+// ---- SMS ----
+
+// smsText is the compact 160-character text of an alert.
+func smsText(a store.Alert) string {
+	return truncateRunes(fmt.Sprintf("[DSS Patcher %s] %s: %s", strings.ToUpper(orDefault(a.Severity, "info")), a.Kind, oneLine(a.Message)), 160)
+}
+
+// smsData is what the gateway's URL and body templates see.
+type smsData struct{ To, Message, Severity, Kind string }
+
+var smsFuncs = template.FuncMap{
+	"json": func(v string) string { b, _ := json.Marshal(v); return string(b) },
+}
+
+// DefaultSMSBody is the body template when none is set.
+const DefaultSMSBody = `{"to":{{json .To}},"message":{{json .Message}}}`
+
+func (s *Server) sendSMS(ctx context.Context, set store.NotifySettings, a store.Alert, to string, sent *[]string) error {
+	m := set.SMS
+	if m == nil {
+		return errors.New("SMS is not configured")
+	}
+	rcpts := m.Recipients
+	if to != "" {
+		rcpts = []string{to}
+	}
+	if len(rcpts) == 0 {
+		return errors.New("no SMS recipients")
+	}
+	switch m.Gateway {
+	case "email":
+		e := set.Email
+		if e == nil || e.Addr == "" {
+			return errors.New("e-mail-to-SMS needs the SMTP relay of the e-mail channel")
+		}
+		ml, err := mailerFor(e)
+		if err != nil {
+			return err
+		}
+		return ml.send(rcpts, "DSS Patcher "+strings.ToUpper(orDefault(a.Severity, "info")), smsText(a))
+	case "http", "":
+		if m.HTTP == nil || m.HTTP.URL == "" {
+			return errors.New("the SMS HTTP gateway is not configured")
+		}
+		return sendSMSHTTP(ctx, m.HTTP, rcpts, a, sent)
+	}
+	return fmt.Errorf("unknown SMS gateway %q", m.Gateway)
+}
+
+// sendSMSHTTP sends one request per recipient; every recipient is tried.
+// Recipients in *sent (an earlier, partly failed attempt) are skipped and
+// those reached now are appended, so a retry only texts the ones that
+// failed.
+func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a store.Alert, sent *[]string) error {
+	urlT, err := template.New("url").Funcs(smsFuncs).Parse(g.URL)
+	if err != nil {
+		return fmt.Errorf("SMS gateway URL template: %w", err)
+	}
+	bodyT, err := template.New("body").Funcs(smsFuncs).Parse(orDefault(g.BodyTemplate, DefaultSMSBody))
+	if err != nil {
+		return fmt.Errorf("SMS body template: %w", err)
+	}
+	auth, err := secretOf(g.AuthValue, g.AuthValueFile)
+	if err != nil {
+		return fmt.Errorf("SMS gateway auth value: %w", err)
+	}
+	client, err := internalHTTPClient(g.CAFile)
+	if err != nil {
+		return err
+	}
+	method := strings.ToUpper(orDefault(g.Method, "POST"))
+	var errs []error
+	for _, to := range rcpts {
+		if sent != nil && slices.Contains(*sent, to) {
+			continue
+		}
+		d := smsData{To: to, Message: smsText(a), Severity: a.Severity, Kind: a.Kind}
+		var u, body bytes.Buffer
+		if err := urlT.Execute(&u, d); err != nil {
+			return fmt.Errorf("SMS gateway URL template: %w", err)
+		}
+		var rd io.Reader
+		if method != "GET" {
+			if err := bodyT.Execute(&body, d); err != nil {
+				return fmt.Errorf("SMS body template: %w", err)
+			}
+			rd = &body
+		}
+		if err := checkHTTPURL(u.String()); err != nil {
+			return fmt.Errorf("SMS gateway URL: %w", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
+		if err != nil {
+			return fmt.Errorf("SMS gateway request: %w", err)
+		}
+		if rd != nil {
+			req.Header.Set("Content-Type", orDefault(g.ContentType, "application/json"))
+		}
+		for k, v := range g.Headers {
+			req.Header.Set(k, v)
+		}
+		if g.AuthHeader != "" && auth != "" {
+			req.Header.Set(g.AuthHeader, auth)
+		}
+		if err := doHTTP(client, req, "SMS gateway"); err != nil {
+			errs = append(errs, fmt.Errorf("to %s: %w", to, err))
+		} else if sent != nil {
+			*sent = append(*sent, to)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ---- webhook ----
+
+func postWebhook(ctx context.Context, w *store.WebhookChannel, a store.Alert) error {
+	b, _ := json.Marshal(a)
+	req, err := http.NewRequestWithContext(ctx, "POST", w.URL, bytes.NewReader(b))
+	if err != nil {
+		return fmt.Errorf("webhook request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if w.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+w.Token)
+	}
+	client, err := internalHTTPClient(w.CAFile)
+	if err != nil {
+		return err
+	}
+	return doHTTP(client, req, "webhook")
+}
+
+// internalHTTPClient: no proxy (nothing leaves the zone through one), no
+// redirects, optional internal CA.
+func internalHTTPClient(caFile string) (*http.Client, error) {
+	roots, err := loadCAPool(caFile)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
+}
+
+// doHTTP sends req; errors name the host and path only (a query string
+// may carry a gateway key) and quote the start of a refusal body.
+func doHTTP(c *http.Client, req *http.Request, what string) error {
+	resp, err := c.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("%s %s %s: %w", what, req.Method, redactURL(req.URL), err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		msg := fmt.Sprintf("%s %s %s answered %s", what, req.Method, redactURL(req.URL), resp.Status)
+		if t := strings.TrimSpace(oneLine(string(snippet))); t != "" {
+			msg += ": " + t
+		}
+		return errors.New(msg)
+	}
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	return nil
+}
+
+func redactURL(u *url.URL) string {
+	return u.Scheme + "://" + u.Host + u.Path
+}
+
+// ---- shared helpers ----
+
+// secretOf: the stored secret, else the contents of file.
+func secretOf(inline, file string) (string, error) {
+	if inline != "" || file == "" {
+		return inline, nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// loadCAPool: the system roots plus the internal CA in caFile (nil = the
+// system roots only).
+func loadCAPool(caFile string) (*x509.CertPool, error) {
+	if caFile == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("CA file: %w", err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(b) {
+		return nil, fmt.Errorf("CA file %s: no PEM certificate", caFile)
+	}
+	return pool, nil
+}
+
+func checkHTTPURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%q: want an http:// or https:// URL with a host", redactURL(u))
+	}
+	return nil
+}
+
+// ---- validation ----
+
+var headerName = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]+$`)
+
+func hasCRLF(v string) bool { return strings.ContainsAny(v, "\r\n") }
+
+// validateNotify checks settings before they are saved (and logs problems
+// of the pmserver.json block at startup).
+func validateNotify(set store.NotifySettings) error {
+	bad := func(format string, a ...any) error { return store.Errf(store.ErrInvalid, format, a...) }
+	sev := func(field, v string) error {
+		if v != "" && sevRank[v] == 0 {
+			return bad("%s: %q is not a severity (info, warning or critical)", field, v)
+		}
+		return nil
+	}
+	if err := sev("min_severity", set.MinSeverity); err != nil {
+		return err
+	}
+	if set.ConsoleURL != "" {
+		if err := checkHTTPURL(set.ConsoleURL); err != nil {
+			return bad("console_url: %v", err)
+		}
+	}
+	seen := map[string]bool{}
+	for _, k := range set.Events {
+		if !store.IsOperationalEvent(k) {
+			return bad("events: unknown event %q (known: %s)", k, strings.Join(store.OperationalEvents, ", "))
+		}
+		if seen[k] {
+			return bad("events: %q listed twice", k)
+		}
+		seen[k] = true
+	}
+	if e := set.Email; e != nil {
+		if err := sev("email.min_severity", e.MinSeverity); err != nil {
+			return err
+		}
+		smsByMail := set.SMS != nil && set.SMS.Enabled && set.SMS.Gateway == "email"
+		if e.Enabled || smsByMail || e.Addr != "" {
+			if _, port, err := net.SplitHostPort(e.Addr); err != nil || port == "" {
+				return bad("email.addr: want host:port of the internal relay (e.g. smtp.bank.internal:587), got %q", e.Addr)
+			}
+			if _, err := mail.ParseAddress(e.From); err != nil || hasCRLF(e.From) {
+				return bad("email.from: %q is not an e-mail address", e.From)
+			}
+		}
+		if e.Enabled && len(e.To) == 0 {
+			return bad("email.to: at least one recipient is needed")
+		}
+		for _, t := range e.To {
+			if _, err := mail.ParseAddress(t); err != nil || hasCRLF(t) {
+				return bad("email.to: %q is not an e-mail address", t)
+			}
+		}
+		switch e.TLS {
+		case "", "starttls", "implicit", "none":
+		default:
+			return bad("email.tls: %q (want starttls, implicit or none)", e.TLS)
+		}
+		if e.RequireTLS && e.TLS == "none" {
+			return bad("email: require_tls contradicts tls \"none\"")
+		}
+		if hasCRLF(e.Username) {
+			return bad("email.username: line breaks are not allowed")
+		}
+		if e.Username != "" {
+			if e.TLS == "none" {
+				return bad("email: SMTP AUTH sends the password, so it needs TLS: set tls to starttls or implicit")
+			}
+			if e.Password == "" && e.PasswordFile == "" {
+				return bad("email: a username needs a password (or password_file)")
+			}
+		}
+		if e.PasswordFile != "" {
+			if _, err := os.ReadFile(e.PasswordFile); err != nil {
+				return bad("email.password_file: %v", err)
+			}
+		}
+		if _, err := loadCAPool(e.CAFile); err != nil {
+			return bad("email.ca_file: %v", err)
+		}
+	}
+	if m := set.SMS; m != nil {
+		if err := sev("sms.min_severity", m.MinSeverity); err != nil {
+			return err
+		}
+		switch m.Gateway {
+		case "http", "email":
+		case "":
+			if m.Enabled {
+				return bad("sms.gateway: choose http or email")
+			}
+		default:
+			return bad("sms.gateway: %q (want http or email)", m.Gateway)
+		}
+		if m.Enabled && len(m.Recipients) == 0 {
+			return bad("sms.recipients: at least one recipient is needed")
+		}
+		for _, r := range m.Recipients {
+			if strings.TrimSpace(r) == "" || hasCRLF(r) {
+				return bad("sms.recipients: %q is not a recipient", r)
+			}
+			if m.Gateway == "email" {
+				if _, err := mail.ParseAddress(r); err != nil {
+					return bad("sms.recipients: %q is not an e-mail address (the e-mail-to-SMS gateway sends to addresses)", r)
+				}
+			}
+		}
+		if m.Enabled && m.Gateway == "email" && (set.Email == nil || set.Email.Addr == "") {
+			return bad("sms: e-mail-to-SMS sends through the SMTP relay; configure the e-mail relay first")
+		}
+		if h := m.HTTP; h != nil && (m.Gateway == "http" || h.URL != "") {
+			if m.Enabled && h.URL == "" {
+				return bad("sms.http.url: the gateway URL is required")
+			}
+			t, err := template.New("url").Funcs(smsFuncs).Parse(h.URL)
+			if err != nil {
+				return bad("sms.http.url: %v", err)
+			}
+			if h.URL != "" {
+				var u bytes.Buffer
+				if err := t.Execute(&u, smsData{To: "+10000000000", Message: "test", Severity: "critical", Kind: "test"}); err != nil {
+					return bad("sms.http.url: %v", err)
+				}
+				if err := checkHTTPURL(u.String()); err != nil {
+					return bad("sms.http.url: %v", err)
+				}
+			}
+			if _, err := template.New("body").Funcs(smsFuncs).Parse(h.BodyTemplate); err != nil {
+				return bad("sms.http.body_template: %v", err)
+			}
+			switch strings.ToUpper(h.Method) {
+			case "", "POST", "PUT", "GET":
+			default:
+				return bad("sms.http.method: %q (want POST, PUT or GET)", h.Method)
+			}
+			for k, v := range h.Headers {
+				if !headerName.MatchString(k) || hasCRLF(v) {
+					return bad("sms.http.headers: %q is not a valid header", k)
+				}
+			}
+			if h.AuthHeader != "" && !headerName.MatchString(h.AuthHeader) {
+				return bad("sms.http.auth_header: %q is not a header name", h.AuthHeader)
+			}
+			if hasCRLF(h.AuthValue) || hasCRLF(h.ContentType) {
+				return bad("sms.http: line breaks are not allowed in header values")
+			}
+			if h.AuthValueFile != "" {
+				if _, err := os.ReadFile(h.AuthValueFile); err != nil {
+					return bad("sms.http.auth_value_file: %v", err)
+				}
+			}
+			if _, err := loadCAPool(h.CAFile); err != nil {
+				return bad("sms.http.ca_file: %v", err)
+			}
+		} else if m.Enabled && m.Gateway == "http" {
+			return bad("sms.http: the HTTP gateway settings are required")
+		}
+	}
+	if w := set.Webhook; w != nil {
+		if err := sev("webhook.min_severity", w.MinSeverity); err != nil {
+			return err
+		}
+		if w.Enabled || w.URL != "" {
+			if err := checkHTTPURL(w.URL); err != nil {
+				return bad("webhook.url: %v", err)
+			}
+		}
+		if hasCRLF(w.Token) {
+			return bad("webhook.token: line breaks are not allowed")
+		}
+		if _, err := loadCAPool(w.CAFile); err != nil {
+			return bad("webhook.ca_file: %v", err)
+		}
+	}
+	return nil
+}

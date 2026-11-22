@@ -1,18 +1,13 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/csv"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"net"
 	"net/http"
-	"net/smtp"
 	"os"
 	"sort"
 	"strconv"
@@ -69,18 +64,19 @@ func (s *Server) complianceCSV(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, []string{p.PackageID, p.Title, p.Severity, p.State, p.ReleaseDate, p.Deadline, strconv.Itoa(p.Targets), strconv.Itoa(p.Verified),
 			strconv.Itoa(p.Outstanding), strconv.Itoa(p.Overdue), strconv.Itoa(p.Exceptions), f1(p.PctComplete),
 			f1(p.DaysReleaseToReceived), f1(p.DaysReceivedToApproved), f1(p.DaysApprovedToFirst), f1(p.DaysReleaseToP90),
-			strconv.Itoa(p.Needed), strconv.Itoa(p.NotTargeted)})
+			strconv.Itoa(p.Needed), strconv.Itoa(p.NotTargeted), strconv.Itoa(p.PendingRestart)})
 	}
 	s.store.Audit(r.Context(), store.Ev{Actor: actor(r), Action: "report.exported", ObjectType: "report", ObjectID: "compliance.csv"})
 	writeCSV(w, "compliance-"+time.Now().UTC().Format("20060102")+".csv",
 		[]string{"package_id", "title", "severity", "state", "release_date", "deadline", "targets", "verified", "outstanding", "overdue", "exceptions",
 			"pct_compliant", "days_release_to_received", "days_received_to_approved", "days_approved_to_first_verified", "days_release_to_90pct_verified",
-			"needed", "not_targeted"}, rows)
+			"needed", "not_targeted", "installed_pending_restart"}, rows)
 }
 
 // targetsCSV is the per-endpoint evidence an auditor asks for: every
 // install target with its state, when it verified, the inventory line that
-// proved it, who approved the package and the deployment.
+// proved it, who approved the package, who pushed the deployment and who
+// approved it (with their comments). New columns are appended at the end.
 func (s *Server) targetsCSV(w http.ResponseWriter, r *http.Request) {
 	ts, err := s.store.TargetEvidenceReport(r.Context(), 0)
 	if err != nil {
@@ -89,11 +85,46 @@ func (s *Server) targetsCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([][]string, 0, len(ts))
 	for _, t := range ts {
-		rows = append(rows, []string{t.EndpointID, t.Hostname, t.PackageID, t.Title, t.State, t.VerifiedAt, t.Evidence, t.ApprovedBy, t.DeploymentID})
+		rows = append(rows, []string{t.EndpointID, t.Hostname, t.PackageID, t.Title, t.State, t.VerifiedAt, t.Evidence, t.ApprovedBy, t.DeploymentID,
+			t.DeploymentCreatedBy, t.DeploymentApprovedBy, t.DeploymentComments})
 	}
 	s.store.Audit(r.Context(), store.Ev{Actor: actor(r), Action: "report.exported", ObjectType: "report", ObjectID: "targets.csv"})
 	writeCSV(w, "targets-"+time.Now().UTC().Format("20060102")+".csv",
-		[]string{"endpoint", "hostname", "package_id", "title", "state", "verified_at", "evidence", "approved_by", "deployment_id"}, rows)
+		[]string{"endpoint", "hostname", "package_id", "title", "state", "verified_at", "evidence", "approved_by", "deployment_id",
+			"deployment_created_by", "deployment_approved_by", "deployment_approval_comments"}, rows)
+}
+
+// deploymentsReport: GET /api/reports/deployments — who pushed each patch
+// and who approved it, with their comments (accountability).
+func (s *Server) deploymentsReport(w http.ResponseWriter, r *http.Request) {
+	ds, err := s.store.DeploymentAccountability(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, 200, ds)
+}
+
+// deploymentsCSV: the accountability report as CSV.
+func (s *Server) deploymentsCSV(w http.ResponseWriter, r *http.Request) {
+	ds, err := s.store.DeploymentAccountability(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	rows := make([][]string, 0, len(ds))
+	for _, d := range ds {
+		rows = append(rows, []string{d.DeploymentID, d.Name, d.PackageID, d.Title, d.KB, d.Severity, d.Operation, d.State,
+			strconv.FormatBool(d.Emergency), d.Justification, store.PersonOf(d.CreatedBy), d.CreatedAt,
+			store.ApprovalSummary(d.Approvals, false), store.ApprovalSummary(d.Approvals, true), d.ActivatedAt,
+			store.PersonOf(d.RejectedBy), d.RejectedAt, d.RejectReason, store.ApprovalSummary(d.PackageApprovals, true),
+			strconv.Itoa(d.Targets), strconv.Itoa(d.Verified), strconv.Itoa(d.Failed), strconv.Itoa(d.PendingReboot), strconv.Itoa(d.InProgress)})
+	}
+	s.store.Audit(r.Context(), store.Ev{Actor: actor(r), Action: "report.exported", ObjectType: "report", ObjectID: "deployments.csv"})
+	writeCSV(w, "deployments-"+time.Now().UTC().Format("20060102")+".csv",
+		[]string{"deployment_id", "name", "package_id", "title", "kb", "severity", "operation", "state", "emergency", "justification",
+			"created_by", "created_at", "approved_by", "approval_comments", "activated_at", "rejected_by", "rejected_at", "reject_reason",
+			"package_approvals", "targets", "verified", "failed", "pending_reboot", "in_progress"}, rows)
 }
 
 func (s *Server) endpointsCSV(w http.ResponseWriter, r *http.Request) {
@@ -140,20 +171,6 @@ func (s *Server) ackAlert(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
-
-// NotifyConfig delivers alerts to systems INSIDE the isolated zone only.
-type NotifyConfig struct {
-	SMTP *struct {
-		Addr string   `json:"addr"` // internal relay host:port
-		From string   `json:"from"`
-		To   []string `json:"to"`
-	} `json:"smtp"`
-	WebhookURL   string `json:"webhook_url"` // internal SIEM / chat bridge
-	MinSeverity  string `json:"min_severity"`
-	WebhookToken string `json:"webhook_token"`
-}
-
-var sevRank = map[string]int{"info": 1, "warning": 2, "critical": 3}
 
 // deliverEvery: how often undelivered alerts are pushed to mail/webhook.
 // Delivery runs apart from the sweep, so a slow or unreachable relay delays
@@ -252,120 +269,6 @@ func (s *Server) checkServerCert(ctx context.Context, now time.Time) error {
 		sev, msg = "critical", fmt.Sprintf("server TLS certificate EXPIRED %s: agents cannot connect; run `pmserver reissue-server-cert` and restart", c.NotAfter.UTC().Format("2006-01-02"))
 	}
 	return s.store.RaiseAlert(ctx, sev, "server_cert_expiring", "server", pki.SerialHex(c), msg)
-}
-
-func (s *Server) deliverAlerts(ctx context.Context) {
-	n := s.cfg.Notify
-	as, err := s.store.UndeliveredAlerts(ctx)
-	if err != nil {
-		s.log.Error("alerts", "err", err)
-		return
-	}
-	// After one failure a channel is not retried this round: an unreachable
-	// relay costs one timeout per round, not one per alert.
-	mailDown, hookDown := false, false
-	for _, a := range as {
-		if ctx.Err() != nil {
-			return
-		}
-		ok := true
-		if n != nil && sevRank[a.Severity] >= sevRank[orDefault(n.MinSeverity, "warning")] {
-			if n.SMTP != nil {
-				if mailDown {
-					ok = false
-				} else if err := sendMail(n.SMTP.Addr, n.SMTP.From, n.SMTP.To, a); err != nil {
-					s.log.Warn("alert mail failed; will retry", "err", err)
-					ok, mailDown = false, true
-				}
-			}
-			if n.WebhookURL != "" {
-				if hookDown {
-					ok = false
-				} else if err := s.postWebhook(ctx, n.WebhookURL, n.WebhookToken, a); err != nil {
-					s.log.Warn("alert webhook failed; will retry", "err", err)
-					ok, hookDown = false, true
-				}
-			}
-		}
-		if ok {
-			s.store.MarkDelivered(ctx, a.ID)
-		}
-	}
-}
-
-func orDefault(v, d string) string {
-	if v == "" {
-		return d
-	}
-	return v
-}
-
-// smtpTimeout bounds one whole mail transaction (connect to QUIT).
-var smtpTimeout = 30 * time.Second
-
-// sendMail is smtp.SendMail with a deadline: a relay that accepts the
-// connection and then stalls must not hang alert delivery.
-func sendMail(addr, from string, to []string, a store.Alert) error {
-	subject := fmt.Sprintf("[offpatch %s] %s", strings.ToUpper(a.Severity), a.Kind)
-	body := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n\r\nObject: %s %s\r\nRaised: %s\r\n",
-		from, strings.Join(to, ", "), subject, a.Message, a.ObjectType, a.ObjectID, a.CreatedAt)
-	conn, err := net.DialTimeout("tcp", addr, smtpTimeout)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(smtpTimeout)); err != nil {
-		return err
-	}
-	host, _, _ := net.SplitHostPort(addr)
-	c, err := smtp.NewClient(conn, host)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	if ok, _ := c.Extension("STARTTLS"); ok { // as smtp.SendMail does
-		if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
-			return err
-		}
-	}
-	if err := c.Mail(from); err != nil {
-		return err
-	}
-	for _, rcpt := range to {
-		if err := c.Rcpt(rcpt); err != nil {
-			return err
-		}
-	}
-	wc, err := c.Data()
-	if err != nil {
-		return err
-	}
-	if _, err := wc.Write([]byte(body)); err != nil {
-		return err
-	}
-	if err := wc.Close(); err != nil {
-		return err
-	}
-	return c.Quit()
-}
-
-func (s *Server) postWebhook(ctx context.Context, url, token string, a store.Alert) error {
-	b, _ := json.Marshal(a)
-	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	c := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("webhook: %s", resp.Status)
-	}
-	return nil
 }
 
 // ---- metrics (Prometheus text format) ----

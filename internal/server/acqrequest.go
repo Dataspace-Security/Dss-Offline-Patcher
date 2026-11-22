@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"offpatch/internal/acqrequest"
+	"offpatch/internal/acqstatus"
 	"offpatch/internal/intel"
 	"offpatch/internal/store"
 )
@@ -70,7 +73,12 @@ func (s *Server) exportAcqRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	req, missing, err := buildAcqRequest(updates, li, body)
+	hints, err := s.acqZonesSupport(r.Context(), acqstatus.CapInstallerHint)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	req, missing, err := buildAcqRequest(updates, li, body, hints)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -176,13 +184,39 @@ func (s *Server) denyLibraryImport(w http.ResponseWriter, r *http.Request, keys 
 	writeErr(w, http.StatusForbidden, libraryVendorOnly)
 }
 
+// acqZonesSupport reports whether every active acquisition zone's latest
+// status report lists capability c (false while none has reported). pmctl
+// decodes requests strictly, so a request feature one zone does not know
+// would make it refuse the whole request. Zones that went silent (stale:
+// retired or renamed) do not count, unless every zone is stale.
+func (s *Server) acqZonesSupport(ctx context.Context, c string) (bool, error) {
+	srcs, _, err := s.store.Acquisition(ctx, 1)
+	if err != nil || len(srcs) == 0 {
+		return false, err
+	}
+	if live := slices.DeleteFunc(slices.Clone(srcs), func(a store.AcqSource) bool { return a.Stale }); len(live) > 0 {
+		srcs = live
+	}
+	for _, src := range srcs {
+		var rep struct {
+			Capabilities []string `json:"capabilities"`
+		}
+		if json.Unmarshal(src.Last.Report, &rep) != nil || !slices.Contains(rep.Capabilities, c) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // buildAcqRequest fills a request from the fleet view for the selected keys
 // (only what the server itself knows is written out). Keys no endpoint
 // needs are taken from the update intelligence (li; a Library import): an
 // app with the architecture from app_archs and no installed forms, a KB
 // with every architecture the intelligence lists for it. missing lists
 // keys that are in neither.
-func buildAcqRequest(updates []*fleetUpdate, li *libIndex, body acqRequestBody) (*acqrequest.Request, []string, error) {
+// installerHints: write installed[].installer (every acquisition zone
+// understands it; acqZonesSupport).
+func buildAcqRequest(updates []*fleetUpdate, li *libIndex, body acqRequestBody, installerHints bool) (*acqrequest.Request, []string, error) {
 	byKey := map[string]*fleetUpdate{}
 	for _, u := range updates {
 		byKey[u.Kind+"\x00"+strings.ToLower(u.Key)] = u
@@ -237,6 +271,9 @@ func buildAcqRequest(updates []*fleetUpdate, li *libIndex, body acqRequestBody) 
 				in.ProductCode = ""
 			}
 			in.Name, in.Version = acqrequest.CleanText(in.Name), acqrequest.CleanText(in.Version)
+			if !installerHints {
+				in.Installer = ""
+			}
 			if !slices.Contains(a.Installed, in) {
 				a.Installed = append(a.Installed, in)
 			}
@@ -249,7 +286,10 @@ func buildAcqRequest(updates []*fleetUpdate, li *libIndex, body acqRequestBody) 
 			if x.Version != y.Version {
 				return x.Version < y.Version
 			}
-			return x.ProductCode < y.ProductCode
+			if x.ProductCode != y.ProductCode {
+				return x.ProductCode < y.ProductCode
+			}
+			return x.Installer < y.Installer
 		})
 		if len(a.Installed) > 50 {
 			a.Installed = a.Installed[:50]

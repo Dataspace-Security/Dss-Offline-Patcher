@@ -41,3 +41,28 @@ func TestKnownSwitches(t *testing.T) {
 		t.Fatalf("chrome machine exe: %+v", in)
 	}
 }
+
+// B2: Oracle's JRE replaces the out-of-date JREs (once); Notion's per-user
+// NSIS setup is silent with /S.
+func TestKnownExtraArgs(t *testing.T) {
+	jre := &WingetManifest{ID: "Oracle.JavaRuntimeEnvironment", Installers: []WingetInstaller{
+		{Architecture: "x64", InstallerType: "exe", Switches: WingetSwitches{Silent: "/s"}},
+		{Architecture: "x86", InstallerType: "exe", Switches: WingetSwitches{Silent: "/s REMOVEOUTOFDATEJRES=1"}},
+		{Architecture: "x64", InstallerType: "exe"}, // no silent mode: left alone (not importable)
+	}}
+	applyKnownSwitches(jre)
+	if got := jre.Installers[0].Switches.Silent; got != "/s REMOVEOUTOFDATEJRES=1" {
+		t.Errorf("jre x64: %q", got)
+	}
+	if got := jre.Installers[1].Switches.Silent; got != "/s REMOVEOUTOFDATEJRES=1" {
+		t.Errorf("already there: %q", got)
+	}
+	if got := jre.Installers[2].Switches.Silent; got != "" {
+		t.Errorf("no silent switch: %q", got)
+	}
+	n := &WingetManifest{ID: "Notion.Notion", Installers: []WingetInstaller{{Architecture: "x64", InstallerType: "exe"}}}
+	applyKnownSwitches(n)
+	if in := n.Installers[0]; in.Switches.Silent != "/S" || in.Scope != "user" {
+		t.Errorf("notion: %+v", in)
+	}
+}

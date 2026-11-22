@@ -1,6 +1,10 @@
 package agent
 
-import "fmt"
+import (
+	"fmt"
+
+	"offpatch/internal/store"
+)
 
 // Exit codes documented by Microsoft for wusa.exe / msiexec.exe. HRESULTs
 // are compared as uint32 (Go reports them as large positive ints).
@@ -19,7 +23,36 @@ const (
 	exitWUInstallNotAllow  = 0x80240016 // WU_E_INSTALL_NOT_ALLOWED: another install is running
 	exitWUServiceStop      = 0x8024001E // WU_E_SERVICE_STOP: servicing stack shutting down
 	exitCBSBusy            = 0x800F0902 // CBS_E_BUSY: another servicing operation in progress
+
+	// Servicing failures with a known cause (B3): mapped to text that says
+	// what to do, instead of a bare "installer exit code".
+	exitServiceDisabled    = 0x80070422 // ERROR_SERVICE_DISABLED: wuauserv is disabled
+	exitFailRebootRequired = 0x80070BC9 // ERROR_FAIL_REBOOT_REQUIRED: restart pending from an earlier change
+	exitNeedAnotherUpdate  = 0x8024200D // WU_E_UH_NEEDANOTHERDOWNLOAD: prerequisite (checkpoint/baseline) missing
+	exitNewSSURequired     = 0x800F0823 // CBS_E_NEW_SERVICING_STACK_REQUIRED
+	exitSourceMissing      = 0x800F081F // CBS_E_SOURCE_MISSING
+	exitBaselineMissing    = 0x800F0831 // CBS_E_STORE_CORRUPTION: manifest of the update it builds on missing
+	exitStoreCorrupt       = 0x80073712 // ERROR_SXS_COMPONENT_STORE_CORRUPT
+	exitInstallersFailed   = 0x800F0922 // CBS_E_INSTALLERS_FAILED: usually System Reserved partition space
+	exitDiskFull           = 0x80070070 // ERROR_DISK_FULL
 )
+
+// restartFirst is the deferred detail of an .msu that cannot install until
+// Windows restarts. Deferred uses no attempt; the update is offered again
+// after the restart.
+const restartFirst = store.RestartFirstPrefix + " Windows must restart to finish an earlier update before this one can install"
+
+// servicingCauses explains the servicing errors an operator can act on.
+var servicingCauses = map[uint32]string{
+	exitServiceDisabled:   "the Windows Update service (wuauserv) is disabled; it must be set to Manual for .msu installs",
+	exitNeedAnotherUpdate: "a prerequisite update is missing: deploy the checkpoint or baseline cumulative update this one builds on first",
+	exitNewSSURequired:    "a newer servicing stack update (SSU) must be installed first",
+	exitSourceMissing:     "files this update needs are missing from the component store: install the previous cumulative update, or run DISM /Online /Cleanup-Image /RestoreHealth",
+	exitBaselineMissing:   "the update this one builds on is missing or damaged: install the previous (checkpoint) cumulative update, or run DISM /Online /Cleanup-Image /RestoreHealth",
+	exitStoreCorrupt:      "the component store is corrupt: run DISM /Online /Cleanup-Image /RestoreHealth, then retry",
+	exitInstallersFailed:  "servicing could not finish: usually too little free space on the System Reserved (EFI) partition",
+	exitDiskFull:          "not enough disk space to install the update",
+}
 
 // retryLater is the detail prefix for installer-busy exits. The state stays
 // "failed" (the protocol has no transient-failure state); the server retries
@@ -49,6 +82,10 @@ func classifyInstall(kind string, code int) Result {
 		return Result{State: "not_applicable", ExitCode: code, Detail: fmt.Sprintf("wusa: update not applicable to this computer (0x%08X)", u)}
 	case installerBusy(u):
 		return Result{State: "failed", ExitCode: code, Detail: fmt.Sprintf("%s (another installation or servicing operation is in progress, 0x%08X)", retryLater, u)}
+	case kind == "msu" && u == exitFailRebootRequired:
+		return Result{State: "deferred", ExitCode: code, Detail: fmt.Sprintf("%s (0x%08X)", restartFirst, u)}
+	case kind == "msu" && servicingCauses[u] != "":
+		return Result{State: "failed", ExitCode: code, Detail: fmt.Sprintf("wusa 0x%08X: %s", u, servicingCauses[u])}
 	case kind == "msi" && u == exitMsiOtherVersion:
 		return Result{State: "failed", ExitCode: code, Detail: "another version of this product is already installed"}
 	}

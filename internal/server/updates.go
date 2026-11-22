@@ -143,7 +143,7 @@ func (s *Server) loadIntel() (*intel.Index, error) {
 func toIntelEndpoint(e store.Endpoint, inv []store.InventoryItem) intel.Endpoint {
 	items := make([]intel.Item, 0, len(inv))
 	for _, it := range inv {
-		items = append(items, intel.Item{Kind: it.Kind, ID: it.ID, Name: it.Name, Version: it.Version})
+		items = append(items, intel.Item{Kind: it.Kind, ID: it.ID, Name: it.Name, Version: it.Version, Scope: it.Scope})
 	}
 	return intel.Endpoint{OS: e.OS, OSVersion: e.OSVersion, Build: e.Build, Arch: e.Arch, Inventory: items}
 }
@@ -738,7 +738,7 @@ func reconcile(ci *catalogIndex, e store.Endpoint, res intel.Result) endpointMat
 // version it runs; pkgID: the catalog package that serves it, "" if none).
 func needApp(u *fleetUpdate, e store.Endpoint, a intel.AppUpdate, installed, pkgID string) {
 	u.arches[strings.ToLower(e.Arch)] = true
-	u.installed[acqrequest.Installed{ProductCode: a.ProductCode, Name: a.InstalledName, Version: a.InstalledVersion}] = true
+	u.installed[acqrequest.Installed{ProductCode: a.ProductCode, Name: a.InstalledName, Version: a.InstalledVersion, Installer: a.Installer}] = true
 	u.Endpoints = append(u.Endpoints, fleetNeed{EndpointID: e.EndpointID, Hostname: e.Hostname, Installed: installed, PackageID: pkgID, arch: e.Arch, build: e.Build})
 }
 

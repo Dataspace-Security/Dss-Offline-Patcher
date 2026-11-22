@@ -49,6 +49,9 @@ type Verdict struct {
 // presence question and is left to deployment targeting.
 func classify(p Package, e Endpoint, os OSFacts, inv []InventoryItem, sup map[string]bool) Verdict {
 	if ok, why := applicable(p, e); !ok {
+		if old := windowsTooOld(p, e, inv); old != "" {
+			why = old
+		}
 		return Verdict{Presence: PresenceNotApplicable, Why: why}
 	}
 	if ok, why, ev := presentOn(inv, os, p, sup); ok {
@@ -58,6 +61,9 @@ func classify(p Package, e Endpoint, os OSFacts, inv []InventoryItem, sup map[st
 		return Verdict{Presence: PresenceStoreManaged, Why: appStoreDetail}
 	}
 	if !appInstalled(inv, p) {
+		// The constant detail: classify runs for every endpoint × package
+		// (needs counts); the closest-entries detail (notInstalledFor) is
+		// built only where a target or an endpoint view shows it.
 		return Verdict{Presence: PresenceNotInstalled, Why: notInstalledDetail}
 	}
 	switch p.Kind {
@@ -226,7 +232,11 @@ func (s *Store) Classify(p Package, e Endpoint, sup map[string]bool) Verdict {
 		}
 		return Verdict{Presence: PresenceNeeded, Why: "no inventory yet"}
 	}
-	return classify(p, e, s.osFactsFor(e.OSVersion, e.Build, e.Arch), e.inventory, sup)
+	v := classify(p, e, s.osFactsFor(e.OSVersion, e.Build, e.Arch), e.inventory, sup)
+	if v.Presence == PresenceNotInstalled {
+		v.Why = notInstalledFor(p, e.inventory)
+	}
+	return v
 }
 
 // SupersedingIndex returns, for a KB, the KBs of packages in pkgs that
@@ -384,6 +394,16 @@ var checkpointUBR = map[string]map[int]int{
 	"KB5043080": {26100: 1742, 26200: 1742},
 }
 
+// checkpointOwnTitle is the part of title that may name the package's own
+// revision: "" for a pmctl checkpoint title (manifest.CheckpointTitlePrefix),
+// which names none or the parent's (B3 cause 3).
+func checkpointOwnTitle(title string) string {
+	if strings.HasPrefix(title, manifest.CheckpointTitlePrefix) {
+		return ""
+	}
+	return title
+}
+
 // titleUBRRe finds "(26100.6899)" in a Microsoft Update Catalog title.
 var titleUBRRe = ubrRe
 
@@ -416,7 +436,7 @@ func kbUBR(p Package, os OSFacts) int {
 	if u := checkpointUBR[strings.ToUpper(p.KB)][os.Build]; u > 0 {
 		return u
 	}
-	if u := titleUBR(p.Title, os.Build); u > 0 {
+	if u := titleUBR(checkpointOwnTitle(p.Title), os.Build); u > 0 {
 		return u
 	}
 	if os.hint != nil {

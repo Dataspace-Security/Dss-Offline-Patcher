@@ -82,6 +82,12 @@ type Deployment struct {
 	// endpoints that joined a ring group afterwards and were left out.
 	ScopeEndpoints int `json:"scope_endpoints"`
 	ScopeExcluded  int `json:"scope_excluded"`
+	// PrereqOf: this deployment installs a prerequisite (checkpoint update)
+	// of that deployment's package; it was created, and is approved or
+	// rejected, together with it (deploy_prereq.go). PrereqDeployments: the
+	// reverse, on the parent.
+	PrereqOf          string   `json:"prereq_of,omitempty"`
+	PrereqDeployments []string `json:"prereq_deployments,omitempty"`
 }
 
 type DeploymentDetail struct {
@@ -112,7 +118,7 @@ type Target struct {
 	Evidence string `json:"evidence,omitempty"`
 }
 
-const depCols = `deployment_id,package_id,name,state,emergency,justification,rings,current_ring,max_failure_pct,max_retries,window_start,window_end,created_by,created_at,updated_at,state_reason,deadline,max_concurrent,reboot_policy,ignore_windows,health_checks,operation,auto_advance,approvals_required,rejected_by,rejected_at,activated_at,keep_apps_open`
+const depCols = `deployment_id,package_id,name,state,emergency,justification,rings,current_ring,max_failure_pct,max_retries,window_start,window_end,created_by,created_at,updated_at,state_reason,deadline,max_concurrent,reboot_policy,ignore_windows,health_checks,operation,auto_advance,approvals_required,rejected_by,rejected_at,activated_at,keep_apps_open,prereq_of`
 
 func scanDeployment(sc interface{ Scan(...any) error }) (Deployment, error) {
 	var d Deployment
@@ -120,7 +126,7 @@ func scanDeployment(sc interface{ Scan(...any) error }) (Deployment, error) {
 	var rings, hc string
 	err := sc.Scan(&d.DeploymentID, &d.PackageID, &d.Name, &d.State, &em, &d.Justification, &rings, &d.CurrentRing, &d.MaxFailurePct, &d.MaxRetries,
 		&d.WindowStart, &d.WindowEnd, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt, &d.StateReason, &d.Deadline, &d.MaxConcurrent, &d.RebootPolicy, &iw, &hc, &d.Operation, &aa,
-		&d.ApprovalsRequired, &d.RejectedBy, &d.RejectedAt, &d.ActivatedAt, &ka)
+		&d.ApprovalsRequired, &d.RejectedBy, &d.RejectedAt, &d.ActivatedAt, &ka, &d.PrereqOf)
 	if err != nil {
 		return d, err
 	}
@@ -150,7 +156,10 @@ func getDeploymentCounted(ctx context.Context, q querier, id string) (Deployment
 	if err != nil {
 		return d, err
 	}
-	return d, fillCounts(ctx, q, &d)
+	if err := fillCounts(ctx, q, &d); err != nil {
+		return d, err
+	}
+	return d, fillPrereqDeployments(ctx, q, &d)
 }
 
 func fillCounts(ctx context.Context, q querier, d *Deployment) error {
@@ -208,10 +217,15 @@ func (s *Store) ListDeployments(ctx context.Context) ([]Deployment, error) {
 		out = append(out, d)
 	}
 	rows.Close()
+	prereqs, err := allPrereqDeployments(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		if err := fillCounts(ctx, s.db, &out[i]); err != nil {
 			return nil, err
 		}
+		out[i].PrereqDeployments = prereqs[out[i].DeploymentID]
 	}
 	return out, nil
 }
@@ -399,14 +413,8 @@ func (s *Store) CreateDeployment(ctx context.Context, actor string, n NewDeploym
 		}
 		id := NewID("d-")
 		now := s.now()
-		em := 0
-		if n.Emergency {
-			em = 1
-		}
 		need := s.Policy.RequiredDeploymentApprovals()
-		if _, err := tx.Exec(`INSERT INTO deployments(`+depCols+`) VALUES(?,?,?,'pending_approval',?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'','','',?)`,
-			id, n.PackageID, n.Name, em, n.Justification, mustJSON(n.Rings), n.MaxFailurePct, n.MaxRetries, n.WindowStart, n.WindowEnd, actor, now, now,
-			awaitingReason(0, need), n.Deadline, n.MaxConcurrent, n.RebootPolicy, boolInt(n.IgnoreWindows), mustJSON(n.HealthChecks), n.Operation, boolInt(n.AutoAdvance), need, boolInt(n.KeepAppsOpen)); err != nil {
+		if err := insertDeployment(tx, id, n, actor, now, awaitingReason(0, need), need, ""); err != nil {
 			return err
 		}
 		action := "deployment.created"
@@ -429,6 +437,11 @@ func (s *Store) CreateDeployment(ctx context.Context, actor string, n NewDeploym
 		if err := s.raiseAlert(tx, "info", "deployment_awaiting_approval", "deployment", id,
 			fmt.Sprintf("%s %q of %s by %s is waiting for approval: %s", kind, n.Name, n.PackageID, strings.TrimPrefix(actor, "user:"), othersMustApprove(need))); err != nil {
 			return err
+		}
+		if !rollback {
+			if err := s.addPrereqDeployments(ctx, tx, actor, id, n, p, now, need); err != nil {
+				return err
+			}
 		}
 		out, err = getDeploymentCounted(ctx, tx, id)
 		return err
@@ -538,6 +551,9 @@ func (s *Store) DeploymentAction(ctx context.Context, actor, id, action, reason 
 			if err := s.resolveAlert(tx, "deployment_awaiting_approval", id, "cancelled by "+strings.TrimPrefix(actor, "user:")); err != nil {
 				return err
 			}
+			if err := s.endPrereqs(ctx, tx, id, "cancelled", actor, reason); err != nil {
+				return err
+			}
 		}
 		evAction := "deployment." + map[string]string{"pause": "paused", "resume": "resumed", "cancel": "cancelled", "advance": "advanced"}[action]
 		if err := s.audit(tx, Ev{Actor: actor, Action: evAction, ObjectType: "deployment", ObjectID: id, PackageID: d.PackageID,
@@ -611,6 +627,22 @@ func applicable(p Package, e Endpoint) (bool, string) {
 		}
 	}
 	return true, ""
+}
+
+// windowsTooOld: an app package skipped on e only because e's Windows build
+// is older than the package's min_build (winget MinimumOSVersion) while the
+// app itself is installed there, so the machine keeps an outdated version.
+// "" otherwise. The detail says so, instead of a bare "build X < Y", and the
+// needs view counts such machines (PackageNeed.NeedsNewerWindows).
+func windowsTooOld(p Package, e Endpoint, inv []InventoryItem) string {
+	a := p.Applicability
+	if p.Kind == "msu" || p.Kind == "agent" || a.MinBuild == 0 || e.Build >= a.MinBuild || len(inv) == 0 {
+		return ""
+	}
+	if ok, _ := applicable(p, Endpoint{OS: e.OS, Arch: e.Arch, Build: a.MinBuild, Edition: e.Edition}); !ok || !appInstalled(inv, p) {
+		return ""
+	}
+	return fmt.Sprintf("installed here, but this version needs Windows build %d or later (this machine: %d): the app stays on its current version until Windows is upgraded", a.MinBuild, e.Build)
 }
 
 // supersedingKBs returns KBs of catalog packages that supersede kb,
@@ -816,6 +848,9 @@ func (s *Store) ensureTarget(ctx context.Context, tx *sql.Tx, d Deployment, e En
 	state, detail, evidence := "pending", "", ""
 	if ok, why := applicable(p, e); !ok {
 		state, detail = "not_applicable", why
+		if old := windowsTooOld(p, e, e.inventory); old != "" {
+			detail = old
+		}
 	} else if why := agentGate(p, e); why != "" {
 		state, detail = "not_applicable", why
 	} else if d.Operation == "rollback" {
@@ -835,7 +870,9 @@ func (s *Store) ensureTarget(ctx context.Context, tx *sql.Tx, d Deployment, e En
 		}
 		if v.Presence == PresencePresent {
 			state, detail, evidence = "verified", "already present: "+withEvidence(v.Why, v.Evidence), v.Evidence
-		} else if v.Presence == PresenceStoreManaged || v.Presence == PresenceNotInstalled || v.Presence == PresenceNotApplicable {
+		} else if v.Presence == PresenceNotInstalled {
+			state, detail = "not_applicable", notInstalledFor(p, e.inventory)
+		} else if v.Presence == PresenceStoreManaged || v.Presence == PresenceNotApplicable {
 			state, detail = "not_applicable", v.Why
 		} else if xid, err := s.activeException(ctx, tx, e.EndpointID, p.PackageID); err != nil {
 			return err
@@ -984,8 +1021,11 @@ func (s *Store) evaluate(ctx context.Context, tx *sql.Tx, id string, failRing in
 		if _, err := tx.Exec(`UPDATE deployments SET state='completed', state_reason=?, updated_at=? WHERE deployment_id=?`, reason, now, id); err != nil {
 			return err
 		}
-		return s.audit(tx, Ev{Actor: "system:scheduler", Action: "deployment.completed", ObjectType: "deployment", ObjectID: id, PackageID: d.PackageID,
-			Details: map[string]any{"counts": d.Counts}})
+		if err := s.audit(tx, Ev{Actor: "system:scheduler", Action: "deployment.completed", ObjectType: "deployment", ObjectID: id, PackageID: d.PackageID,
+			Details: map[string]any{"counts": d.Counts}}); err != nil {
+			return err
+		}
+		return s.deploymentCompletedEvent(tx, d, reason)
 	}
 	return nil
 }
@@ -1220,7 +1260,7 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 			// removed since): never offered yet, and the app is not there, so
 			// nothing is installed on it (as targeting decides with inventory).
 			if t.State == "pending" && t.Attempts == 0 && !appInstalled(r.Inventory, p) {
-				if err := s.setTarget(tx, "system:scheduler", t, "not_applicable", notInstalledDetail, t.ExitCode, 0); err != nil {
+				if err := s.setTarget(tx, "system:scheduler", t, "not_applicable", notInstalledFor(p, r.Inventory), t.ExitCode, 0); err != nil {
 					return err
 				}
 				touched[t.DeploymentID] = true
@@ -1278,6 +1318,14 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 		}
 		var cands []cand
 		actionable := 0
+		// An .msu installed here waits for its restart: further .msu installs
+		// wait too (wusa fails with 0x80070BC9 or similar while a servicing
+		// restart is pending, which would burn their attempts).
+		var msuRestart int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM targets t JOIN deployments d ON d.deployment_id=t.deployment_id JOIN packages p ON p.package_id=t.package_id
+			WHERE `+pendingRebootWhere+` AND p.kind='msu'`, endpointID).Scan(&msuRestart); err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT t.deployment_id, t.state, t.attempts, d.max_retries, d.window_start, d.window_end, d.deadline, d.reboot_policy, d.ignore_windows, d.max_concurrent, d.health_checks, d.keep_apps_open,
 			p.package_id, p.kind, p.kb, p.product_code, p.file_name, p.size, p.sha256, p.prerequisites, t.detail, d.operation
 			FROM targets t JOIN deployments d ON d.deployment_id=t.deployment_id JOIN packages p ON p.package_id=t.package_id
@@ -1309,10 +1357,30 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 			if c.operation == "install" {
 				json.Unmarshal([]byte(c.prereqJSON), &prereqs)
 			}
-			if miss := missingPrereqs(prereqs, r.Inventory, facts); len(miss) > 0 {
+			miss := missingPrereqs(prereqs, r.Inventory, facts)
+			if len(miss) > 0 {
+				if miss, err = s.unconcludedPrereqs(ctx, tx, endpointID, miss); err != nil {
+					return err
+				}
+			}
+			if len(miss) > 0 {
 				msg := "waiting for prerequisite(s) " + strings.Join(miss, ", ")
 				if c.detail != msg {
 					if _, err := tx.Exec(`UPDATE targets SET detail=? WHERE deployment_id=? AND endpoint_id=?`, msg, c.a.DeploymentID, endpointID); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if r.RebootPending && restartFirstTarget(c.a.Kind, c.state, c.detail) {
+				// wusa said "restart first" (0x80070BC9): offered again only
+				// after the restart (asked for below where policy allows), not
+				// re-run at every check-in.
+				continue
+			}
+			if msuRestart > 0 && c.a.Kind == "msu" && c.operation == "install" && (c.state == "pending" || c.state == "failed" || c.state == "deferred") {
+				if c.detail != msuRestartDetail {
+					if _, err := tx.Exec(`UPDATE targets SET detail=? WHERE deployment_id=? AND endpoint_id=?`, msuRestartDetail, c.a.DeploymentID, endpointID); err != nil {
 						return err
 					}
 				}
@@ -1410,6 +1478,29 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 			}
 		}
 		pend.Close()
+		// An .msu wusa refused until Windows restarts wants that restart too,
+		// under its deployment's policy (no override, no detail rewrite).
+		if r.RebootPending && !want {
+			rf, err := tx.QueryContext(ctx, `SELECT t.state, t.detail, p.kind, d.reboot_policy, d.deadline FROM targets t JOIN deployments d ON d.deployment_id=t.deployment_id
+				JOIN packages p ON p.package_id=t.package_id WHERE t.endpoint_id=? AND t.state='deferred' AND d.state='active' AND d.operation='install'`, endpointID)
+			if err != nil {
+				return err
+			}
+			for rf.Next() {
+				var st, detail, kind, pol, dl string
+				if err := rf.Scan(&st, &detail, &kind, &pol, &dl); err != nil {
+					rf.Close()
+					return err
+				}
+				if restartFirstTarget(kind, st, detail) && rebootAllowed(pol, ws, dl != "" && !nowT.Before(parseTime(dl))) {
+					want = true
+				}
+			}
+			rf.Close()
+			if err := rf.Err(); err != nil {
+				return err
+			}
+		}
 		for _, f := range fixes {
 			if _, err := tx.Exec(`UPDATE targets SET detail=? WHERE deployment_id=? AND endpoint_id=?`, f.detail, f.dep, endpointID); err != nil {
 				return err
@@ -1470,6 +1561,9 @@ const (
 const (
 	noRebootWindowDetail = "installed; waiting for a restart: no maintenance window allows automatic restarts (restart the machine or add a window)"
 	rebootWaitDetail     = "installed; waiting for a restart"
+	// msuRestartDetail: an .msu held back until the restart an earlier
+	// Windows update on the endpoint asked for.
+	msuRestartDetail = RestartFirstPrefix + " another Windows update on this machine needs a restart first"
 )
 
 // pendingRebootWhere: a target still waiting on a reboot the scheduler (or a
@@ -1758,6 +1852,10 @@ func attemptDelta(from, to string) int {
 		return 1
 	case to == "failed" && from != "installing":
 		return 1
+	case to == "deferred" && from == "installing":
+		// The installer ran but could not start the change (wusa:
+		// restart required first): the attempt is given back.
+		return -1
 	}
 	return 0
 }
@@ -1824,6 +1922,30 @@ func VersionAtLeast(have, want string) bool {
 // listed in its inventory nor proven by its Windows build revision
 // (prereqMet; a checkpoint update baked into the install media is never
 // listed).
+// unconcludedPrereqs drops from miss the prerequisite KBs whose own install
+// already concluded on the endpoint: a target of an install deployment of
+// that KB is verified, or not applicable. Windows answers "not applicable"
+// for a servicing stack update older than the one installed, or a
+// checkpoint the image already contains, and those never appear in the
+// inventory under the KB the cumulative update names; without this the
+// update would wait for them forever.
+func (s *Store) unconcludedPrereqs(ctx context.Context, tx *sql.Tx, endpointID string, miss []string) ([]string, error) {
+	var out []string
+	for _, kb := range miss {
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM targets t JOIN packages p ON p.package_id=t.package_id JOIN deployments d ON d.deployment_id=t.deployment_id
+			WHERE t.endpoint_id=? AND upper(p.kb)=? AND p.kind='msu' AND d.operation='install' AND t.state IN ('verified','not_applicable') LIMIT 1`,
+			endpointID, strings.ToUpper(kb)).Scan(&one)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			out = append(out, kb)
+		case err != nil:
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func missingPrereqs(prereqs []string, inv []InventoryItem, os OSFacts) []string {
 	var missing []string
 	for _, pr := range prereqs {
@@ -1850,3 +1972,13 @@ func appStoreManaged(inv []InventoryItem, p Package) bool {
 }
 
 const appStoreDetail = "installed from the Mac App Store, which keeps it updated"
+
+// RestartFirstPrefix starts the detail of an .msu that cannot install until
+// Windows restarts: the agent's deferral after wusa 0x80070BC9, and the
+// server's hold behind another update's restart.
+const RestartFirstPrefix = "waiting for restart:"
+
+// restartFirstTarget: a deferred .msu waiting for a Windows restart.
+func restartFirstTarget(kind, state, detail string) bool {
+	return kind == "msu" && state == "deferred" && strings.HasPrefix(detail, RestartFirstPrefix)
+}
