@@ -25,7 +25,7 @@ const SEVERITIES: { value: NotifySeverity; label: string }[] = [
 ];
 
 const blankEmail = (): NotifyEmail => ({
-  enabled: false, addr: "", from: "", to: [], username: "", password_file: "", tls: "", require_tls: false, ca_file: "", min_severity: "",
+  enabled: false, addr: "", from: "", to: [], username: "", password_file: "", tls: "", require_tls: false, ca_file: "", min_severity: "", notify_approvers: false,
 });
 const blankHTTP = (): NotifySMSHTTP => ({
   url: "", method: "POST", headers: {}, auth_header: "", auth_value_file: "", body_template: "", content_type: "", ca_file: "",
@@ -201,6 +201,10 @@ export default function NotificationsPage() {
                 <SecretFile label="…or password file on the server" value={d.email.password_file} onClear={() => setEmail({ password_file: "" })} />
               </div>
               <label className="check"><input type="checkbox" checked={d.email.require_tls} onChange={(e) => setEmail({ require_tls: e.target.checked })} /> Never send without TLS</label>
+              <label className="check" title="Every enabled bank user and admin with an e-mail address, except the person who created the deployment">
+                <input type="checkbox" checked={!!d.email.notify_approvers} onChange={(e) => setEmail({ notify_approvers: e.target.checked })} />
+                {" "}Also e-mail the people who can approve when a deployment waits for approval
+              </label>
             </div>
             <TestBox channel="email" disabled={dirty} placeholder="other address (optional)" />
           </section>
@@ -230,7 +234,7 @@ export default function NotificationsPage() {
                 <fieldset className="fieldset">
                   <legend>HTTP gateway</legend>
                   <div className="form-grid">
-                    <Field label="URL" hint="May use {{.To}}, {{urlquery .To}}, {{.Message}}. Internal gateway only; no proxy, no redirects.">
+                    <Field label="URL" hint="May use {{urlquery .To}} and {{urlquery .Message}} (values in a URL must use urlquery). Internal gateway only; no proxy, no redirects.">
                       <input value={d.sms.http.url} placeholder="https://sms-gw.bank.internal/api/send" onChange={(e) => setHTTP({ url: e.target.value })} />
                     </Field>
                     <Field label="Method">

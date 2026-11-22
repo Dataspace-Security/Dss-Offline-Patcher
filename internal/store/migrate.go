@@ -85,6 +85,9 @@ var columnMigrations = []struct{ table, column, ddl string }{
 	// Prerequisite deployments (B3 cause 2): a deployment of a cumulative
 	// update's checkpoint, created and approved together with it.
 	{"deployments", "prereq_of", "TEXT NOT NULL DEFAULT ''"},
+	// Machines waiting only for a restart, per day (B7 trend line); -1 on
+	// days recorded before it was counted (unknown, not zero).
+	{"fleet_daily", "restart_pending", "INTEGER NOT NULL DEFAULT -1"},
 }
 
 func hasColumn(db *sql.DB, table, column string) (bool, error) {

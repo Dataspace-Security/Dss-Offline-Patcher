@@ -69,10 +69,15 @@ export function ApprovalPanel({ d, policy, onChanged }: { d: Deployment; policy?
   if (d.state !== "pending_approval") {
     // Approved (active, paused, completed, cancelled): who approved it and why stays on the page.
     if ((d.approvals ?? []).length === 0) return null;
+    // Only a deployment that started was approved; one cancelled while it
+    // waited keeps its partial approvals on record, but under that title.
+    // activated_at is empty on deployments approved before it was recorded,
+    // so only a cancelled one without it counts as never started.
+    const started = !!d.activated_at || d.state !== "cancelled";
     return (
-      <section className="approval-box approval-done">
-        <h2>Approved{d.activated_at && <> · started <Time value={d.activated_at} /></>}</h2>
-        <ApprovalList d={d} done />
+      <section className={`approval-box${started ? " approval-done" : ""}`}>
+        <h2>{started ? <>Approved{d.activated_at && <> · started <Time value={d.activated_at} /></>}</> : <>Cancelled before it was approved</>}</h2>
+        <ApprovalList d={d} done={started} />
       </section>
     );
   }

@@ -41,7 +41,11 @@ type FleetDay struct {
 	ImportantMissing  int    `json:"important_missing"`
 	DeploymentsDone   int    `json:"deployments_done"`
 	DeploymentsFailed int    `json:"deployments_failed"`
-	TakenAt           string `json:"taken_at"`
+	// RestartPending: machines whose patch is installed and only waits for
+	// a restart (B7); a separate line in the trend, not part of Compliant.
+	// -1 on days snapshotted before it was counted.
+	RestartPending int    `json:"restart_pending"`
+	TakenAt        string `json:"taken_at"`
 }
 
 // FleetDayTakenAt returns when day's (FleetDayLayout) snapshot was taken
@@ -73,13 +77,13 @@ func (s *Store) PutFleetDay(ctx context.Context, d FleetDay) error {
 	cutoff := day.AddDate(0, 0, -FleetDailyKeepDays).Format(FleetDayLayout)
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO fleet_daily(day, endpoints, compliant, updates_available, failed, offline,
-		  critical_missing, important_missing, deployments_done, deployments_failed, taken_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		  critical_missing, important_missing, deployments_done, deployments_failed, restart_pending, taken_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 		  ON CONFLICT(day) DO UPDATE SET endpoints=excluded.endpoints, compliant=excluded.compliant,
 		  updates_available=excluded.updates_available, failed=excluded.failed, offline=excluded.offline,
 		  critical_missing=excluded.critical_missing, important_missing=excluded.important_missing,
-		  deployments_done=excluded.deployments_done, deployments_failed=excluded.deployments_failed, taken_at=excluded.taken_at`,
+		  deployments_done=excluded.deployments_done, deployments_failed=excluded.deployments_failed, restart_pending=excluded.restart_pending, taken_at=excluded.taken_at`,
 			d.Day, d.Endpoints, d.Compliant, d.UpdatesAvailable, d.Failed, d.Offline,
-			d.CriticalMissing, d.ImportantMissing, d.DeploymentsDone, d.DeploymentsFailed, s.now()); err != nil {
+			d.CriticalMissing, d.ImportantMissing, d.DeploymentsDone, d.DeploymentsFailed, d.RestartPending, s.now()); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM fleet_daily WHERE day < ?`, cutoff)
@@ -91,7 +95,7 @@ func (s *Store) PutFleetDay(ctx context.Context, d FleetDay) error {
 // FleetDayLayout) on, oldest first.
 func (s *Store) ListFleetDays(ctx context.Context, since string) ([]FleetDay, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT day, endpoints, compliant, updates_available, failed, offline,
-	  critical_missing, important_missing, deployments_done, deployments_failed, taken_at
+	  critical_missing, important_missing, deployments_done, deployments_failed, restart_pending, taken_at
 	  FROM fleet_daily WHERE day >= ? ORDER BY day`, since)
 	if err != nil {
 		return nil, err
@@ -101,7 +105,7 @@ func (s *Store) ListFleetDays(ctx context.Context, since string) ([]FleetDay, er
 	for rows.Next() {
 		var d FleetDay
 		if err := rows.Scan(&d.Day, &d.Endpoints, &d.Compliant, &d.UpdatesAvailable, &d.Failed, &d.Offline,
-			&d.CriticalMissing, &d.ImportantMissing, &d.DeploymentsDone, &d.DeploymentsFailed, &d.TakenAt); err != nil {
+			&d.CriticalMissing, &d.ImportantMissing, &d.DeploymentsDone, &d.DeploymentsFailed, &d.RestartPending, &d.TakenAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)

@@ -88,6 +88,20 @@ func cbsLogPathFor() string {
 // wusaLogHeader labels the wusa event-log excerpt in a failure detail.
 const wusaLogHeader = "\nwusa log:\n"
 
+// withInstallNote adds a note about how the install ran (e.g. the Windows
+// Update service was enabled for it) after the result's own first line,
+// never in front of it: the server reads the start of the detail (a
+// restart-first deferral starts with store.RestartFirstPrefix), and the
+// wusa log excerpt stays last.
+func withInstallNote(r Result, note string) Result {
+	head, tail, cut := strings.Cut(r.Detail, wusaLogHeader)
+	r.Detail = head + " (" + note + ")"
+	if cut {
+		r.Detail += wusaLogHeader + tail
+	}
+	return r
+}
+
 // wusaEventTail extracts the event descriptions from `wevtutil qe /f:text`
 // output (newest first, as queried with /rd:true): at most 2, within 250
 // bytes, so the CBS.log tail still fits the 2000-character detail.

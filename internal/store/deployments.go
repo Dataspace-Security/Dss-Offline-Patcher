@@ -1315,6 +1315,7 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 			keepApps               int
 			healthJSON, prereqJSON string
 			detail, operation      string
+			exitCode               int
 		}
 		var cands []cand
 		actionable := 0
@@ -1327,7 +1328,7 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT t.deployment_id, t.state, t.attempts, d.max_retries, d.window_start, d.window_end, d.deadline, d.reboot_policy, d.ignore_windows, d.max_concurrent, d.health_checks, d.keep_apps_open,
-			p.package_id, p.kind, p.kb, p.product_code, p.file_name, p.size, p.sha256, p.prerequisites, t.detail, d.operation
+			p.package_id, p.kind, p.kb, p.product_code, p.file_name, p.size, p.sha256, p.prerequisites, t.detail, d.operation, t.exit_code
 			FROM targets t JOIN deployments d ON d.deployment_id=t.deployment_id JOIN packages p ON p.package_id=t.package_id
 			WHERE t.endpoint_id=? AND d.state='active' AND t.ring <= d.current_ring
 			AND (p.state='approved' OR (d.operation='rollback' AND p.state='revoked'))
@@ -1339,7 +1340,7 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 		for rows.Next() {
 			var c cand
 			if err := rows.Scan(&c.a.DeploymentID, &c.state, &c.attempts, &c.maxRetries, &c.winStart, &c.winEnd, &c.deadline, &c.rebootPolicy, &c.ignoreWindows, &c.maxConc, &c.healthJSON, &c.keepApps,
-				&c.a.PackageID, &c.a.Kind, &c.a.KB, &c.a.ProductCode, &c.a.FileName, &c.a.Size, &c.a.SHA256, &c.prereqJSON, &c.detail, &c.operation); err != nil {
+				&c.a.PackageID, &c.a.Kind, &c.a.KB, &c.a.ProductCode, &c.a.FileName, &c.a.Size, &c.a.SHA256, &c.prereqJSON, &c.detail, &c.operation, &c.exitCode); err != nil {
 				rows.Close()
 				return err
 			}
@@ -1372,14 +1373,16 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 				}
 				continue
 			}
-			if r.RebootPending && restartFirstTarget(c.a.Kind, c.state, c.detail) {
+			if r.RebootPending && restartFirstTarget(c.a.Kind, c.state, c.detail, c.exitCode) {
 				// wusa said "restart first" (0x80070BC9): offered again only
 				// after the restart (asked for below where policy allows), not
 				// re-run at every check-in.
 				continue
 			}
 			if msuRestart > 0 && c.a.Kind == "msu" && c.operation == "install" && (c.state == "pending" || c.state == "failed" || c.state == "deferred") {
-				if c.detail != msuRestartDetail {
+				// A failed target keeps its failure text (the cause to act on,
+				// and what ReportTarget compares to recognise a repeat).
+				if c.state != "failed" && c.detail != msuRestartDetail {
 					if _, err := tx.Exec(`UPDATE targets SET detail=? WHERE deployment_id=? AND endpoint_id=?`, msuRestartDetail, c.a.DeploymentID, endpointID); err != nil {
 						return err
 					}
@@ -1481,18 +1484,19 @@ func (s *Store) Checkin(ctx context.Context, endpointID string, r CheckinRequest
 		// An .msu wusa refused until Windows restarts wants that restart too,
 		// under its deployment's policy (no override, no detail rewrite).
 		if r.RebootPending && !want {
-			rf, err := tx.QueryContext(ctx, `SELECT t.state, t.detail, p.kind, d.reboot_policy, d.deadline FROM targets t JOIN deployments d ON d.deployment_id=t.deployment_id
+			rf, err := tx.QueryContext(ctx, `SELECT t.state, t.detail, t.exit_code, p.kind, d.reboot_policy, d.deadline FROM targets t JOIN deployments d ON d.deployment_id=t.deployment_id
 				JOIN packages p ON p.package_id=t.package_id WHERE t.endpoint_id=? AND t.state='deferred' AND d.state='active' AND d.operation='install'`, endpointID)
 			if err != nil {
 				return err
 			}
 			for rf.Next() {
 				var st, detail, kind, pol, dl string
-				if err := rf.Scan(&st, &detail, &kind, &pol, &dl); err != nil {
+				var code int
+				if err := rf.Scan(&st, &detail, &code, &kind, &pol, &dl); err != nil {
 					rf.Close()
 					return err
 				}
-				if restartFirstTarget(kind, st, detail) && rebootAllowed(pol, ws, dl != "" && !nowT.Before(parseTime(dl))) {
+				if restartFirstTarget(kind, st, detail, code) && rebootAllowed(pol, ws, dl != "" && !nowT.Before(parseTime(dl))) {
 					want = true
 				}
 			}
@@ -1698,8 +1702,9 @@ func (s *Store) ReportTarget(ctx context.Context, endpointID string, r Report) e
 			return Errf(ErrConflict, "target is %s", t.State)
 		}
 		if r.State == "deferred" && t.State == "deferred" {
-			// Re-deferred at every check-in: refresh the reason, don't flood the audit log.
-			_, err := tx.Exec(`UPDATE targets SET detail=?, updated_at=? WHERE deployment_id=? AND endpoint_id=?`, r.Detail, s.now(), r.DeploymentID, endpointID)
+			// Re-deferred at every check-in: refresh the reason (and its exit
+			// code: restartFirstTarget reads it), don't flood the audit log.
+			_, err := tx.Exec(`UPDATE targets SET detail=?, exit_code=?, updated_at=? WHERE deployment_id=? AND endpoint_id=?`, r.Detail, r.ExitCode, s.now(), r.DeploymentID, endpointID)
 			return err
 		}
 		busy := r.State == "failed" && strings.HasPrefix(r.Detail, installerBusyPrefix)
@@ -1924,17 +1929,19 @@ func VersionAtLeast(have, want string) bool {
 // listed).
 // unconcludedPrereqs drops from miss the prerequisite KBs whose own install
 // already concluded on the endpoint: a target of an install deployment of
-// that KB is verified, or not applicable. Windows answers "not applicable"
-// for a servicing stack update older than the one installed, or a
-// checkpoint the image already contains, and those never appear in the
-// inventory under the KB the cumulative update names; without this the
-// update would wait for them forever.
+// that KB is verified, or Windows itself answered "not applicable" for it
+// (the agent ran the installer: attempts > 0). Windows answers so for a
+// servicing stack update older than the one installed, or a checkpoint the
+// image already contains, and those never appear in the inventory under the
+// KB the cumulative update names; without this the update would wait for
+// them forever. A target the server set aside without running anything
+// (wrong build or architecture, attempts 0) proves nothing.
 func (s *Store) unconcludedPrereqs(ctx context.Context, tx *sql.Tx, endpointID string, miss []string) ([]string, error) {
 	var out []string
 	for _, kb := range miss {
 		var one int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM targets t JOIN packages p ON p.package_id=t.package_id JOIN deployments d ON d.deployment_id=t.deployment_id
-			WHERE t.endpoint_id=? AND upper(p.kb)=? AND p.kind='msu' AND d.operation='install' AND t.state IN ('verified','not_applicable') LIMIT 1`,
+			WHERE t.endpoint_id=? AND upper(p.kb)=? AND p.kind='msu' AND d.operation='install' AND (t.state='verified' OR (t.state='not_applicable' AND t.attempts>0)) LIMIT 1`,
 			endpointID, strings.ToUpper(kb)).Scan(&one)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -1978,7 +1985,19 @@ const appStoreDetail = "installed from the Mac App Store, which keeps it updated
 // server's hold behind another update's restart.
 const RestartFirstPrefix = "waiting for restart:"
 
-// restartFirstTarget: a deferred .msu waiting for a Windows restart.
-func restartFirstTarget(kind, state, detail string) bool {
-	return kind == "msu" && state == "deferred" && strings.HasPrefix(detail, RestartFirstPrefix)
+// exitFailRebootRequired is ERROR_FAIL_REBOOT_REQUIRED: wusa refused the
+// .msu until Windows restarts. Exit codes are compared as uint32 (agents
+// report HRESULTs as large positive or negative ints).
+const exitFailRebootRequired uint32 = 0x80070BC9
+
+// restartFirstTarget: a deferred .msu waiting for a Windows restart. The
+// exit code decides when the agent reported one (its detail may carry notes
+// about how the install ran); the detail prefix covers the agent's own
+// deferral (an earlier update this cycle asked for a restart, no exit code)
+// and the server's hold.
+func restartFirstTarget(kind, state, detail string, exitCode int) bool {
+	if kind != "msu" || state != "deferred" {
+		return false
+	}
+	return uint32(exitCode) == exitFailRebootRequired || strings.HasPrefix(detail, RestartFirstPrefix)
 }

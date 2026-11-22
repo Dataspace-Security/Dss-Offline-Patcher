@@ -690,3 +690,35 @@ func TestSMSRetryOnlyFailedRecipients(t *testing.T) {
 		t.Fatalf("texts per recipient: %v", hits)
 	}
 }
+
+// Review fix: an SMS gateway URL that puts a value in without urlquery is
+// refused when saved; alert messages hold spaces, '&' and '#'.
+func TestSMSURLTemplateMustEscape(t *testing.T) {
+	for url, ok := range map[string]bool{
+		"https://sms.bank/send?to={{urlquery .To}}&text={{urlquery .Message}}": true,
+		"https://sms.bank/send/{{urlquery .To}}":                               true,
+		"https://sms.bank/send":                                                true,
+		"https://sms.bank/send?to={{.To}}&text={{urlquery .Message}}":          false,
+		"https://sms.bank/send?to={{urlquery .To}}&text={{.Message}}":          false,
+		"https://sms.bank/send/{{.Message}}":                                   false,
+		"https://{{.To}}/send":                                                 false,
+	} {
+		set := store.NotifySettings{SMS: &store.SMSChannel{Enabled: true, Gateway: "http", Recipients: []string{"+911234567890"},
+			HTTP: &store.SMSHTTPGateway{URL: url}}}
+		err := validateNotify(set)
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", url, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "urlquery") {
+			t.Errorf("%s: error does not say how to fix it: %v", url, err)
+		}
+	}
+}
+
+// A1: approver addresses are added to the configured recipients once each.
+func TestMergeApproverAddrs(t *testing.T) {
+	got := mergeAddrs([]string{"DSS Ops <ops@bank.example>"}, []string{"anna@bank.example", "OPS@bank.example", "not an address", "anna@bank.example"})
+	if strings.Join(got, ",") != "DSS Ops <ops@bank.example>,anna@bank.example" {
+		t.Fatalf("%v", got)
+	}
+}

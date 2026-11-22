@@ -12,7 +12,8 @@ const STATUS: Record<AcquisitionRequestRef["status"], { pill: string; label: str
 
 /** Statuses whose reason is worth showing next to the pill. */
 export function showsReason(status: AcquisitionRequestRef["status"]): boolean {
-  return status === "unsupported" || status === "failed" || status === "stale";
+  // seen / fulfilled carry a note when pmctl had one (e.g. winget dependencies to deploy first).
+  return status !== "requested";
 }
 
 export function acqStatusPill(status: AcquisitionRequestRef["status"]): { pill: string; label: string; help: string } {

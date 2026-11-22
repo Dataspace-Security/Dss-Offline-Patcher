@@ -14,6 +14,7 @@ import (
 	"offpatch/internal/agent"
 	"offpatch/internal/intel"
 	"offpatch/internal/manifest"
+	"offpatch/internal/pdf"
 	"offpatch/internal/store"
 )
 
@@ -388,5 +389,47 @@ func TestUBRVerificationAndEvidenceCSV(t *testing.T) {
 	// Who pushed the deployment and who approved it (with the comment) are in the evidence too.
 	if r[9] == "" || r[10] == "" || r[11] == "" {
 		t.Errorf("deployment accountability columns empty: %v", r)
+	}
+	get := func(path string) []byte {
+		t.Helper()
+		hreq, _ := http.NewRequest("GET", e.srv.URL+path, nil)
+		e.authorize(hreq, tokViewer)
+		resp, err := http.DefaultClient.Do(hreq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, b)
+		}
+		return b
+	}
+	// A2/B5: the accountability CSV names the creator, the approvers and their comments.
+	acc, err := csv.NewReader(strings.NewReader(string(get("/api/reports/deployments.csv")))).ReadAll()
+	if err != nil || len(acc) != 2 {
+		t.Fatalf("deployments.csv: %v %v", err, acc)
+	}
+	col := map[string]int{}
+	for i, h := range acc[0] {
+		col[h] = i
+	}
+	row := acc[1]
+	if row[col["deployment_id"]] != d.DeploymentID || row[col["created_by"]] != strings.TrimPrefix(d.CreatedBy, "user:") ||
+		row[col["approved_by"]] == "" || !strings.Contains(row[col["approval_comments"]], ":") || !strings.Contains(row[col["package_approvals"]], "CAB-1") ||
+		row[col["verified"]] != "1" {
+		t.Errorf("deployments.csv row: %v", row)
+	}
+	// …and so does the compliance PDF.
+	pages, err := pdf.PageTexts(get("/api/reports/compliance.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := ""
+	for _, pg := range pages {
+		text += strings.Join(pg, " ") + " "
+	}
+	if !strings.Contains(text, "Deployment accountability (1)") || !strings.Contains(text, strings.TrimPrefix(d.CreatedBy, "user:")) || !strings.Contains(text, "CAB-1") {
+		t.Errorf("compliance PDF lacks the accountability section: %.600s", text)
 	}
 }

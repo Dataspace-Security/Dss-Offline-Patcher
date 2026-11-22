@@ -1,0 +1,67 @@
+# Test fixture written from the public winget-pkgs manifest of this package (installer
+# types, scopes, switches, MinimumOSVersion, Dependencies, AppsAndFeaturesEntries);
+# not a recording: InstallerSha256 values are placeholders.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: ShiningLight.OpenSSL.Light
+PackageVersion: 3.6.2
+Scope: machine
+UpgradeBehavior: install
+ReleaseDate: 2026-09-30
+Installers:
+- Architecture: x86
+  InstallerType: inno
+  InstallerUrl: https://slproweb.com/download/Win32OpenSSL_Light-3_6_2.exe
+  InstallerSha256: A32D947DA1C67D15738CECF4DB919E257F01E262D0AFA10DF941D8A8ADEB5872
+  ProductCode: OpenSSL (32-bit)_is1
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.x86
+  AppsAndFeaturesEntries:
+  - DisplayName: OpenSSL 3.6.2 Light (32-bit)
+    Publisher: OpenSSL Win32 Installer Team
+    DisplayVersion: 3.6.2
+    ProductCode: OpenSSL (32-bit)_is1
+- Architecture: x86
+  InstallerType: wix
+  InstallerUrl: https://slproweb.com/download/Win32OpenSSL_Light-3_6_2.msi
+  InstallerSha256: F6C6F75E97BC2FDE5268E17AB40BA24B49E08DB5A89CAF8DDE73A358C546534A
+  ProductCode: '{1B6D2F7A-3C4E-4A9B-8D15-6E0F2A7C9B31}'
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.x86
+  AppsAndFeaturesEntries:
+  - DisplayName: OpenSSL 3.6.2 Light (32-bit)
+    Publisher: OpenSSL Win32 Installer Team
+    DisplayVersion: 3.6.2
+    ProductCode: '{1B6D2F7A-3C4E-4A9B-8D15-6E0F2A7C9B31}'
+    UpgradeCode: '{D8E3A1C5-7B2F-4E69-9A04-3C1B5F8E2D76}'
+- Architecture: x64
+  InstallerType: inno
+  InstallerUrl: https://slproweb.com/download/Win64OpenSSL_Light-3_6_2.exe
+  InstallerSha256: F06A5D8234760008C7989E04330F046908F37EA54272EC8D315FE83B703099D7
+  ProductCode: OpenSSL (64-bit)_is1
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+  AppsAndFeaturesEntries:
+  - DisplayName: OpenSSL 3.6.2 Light (64-bit)
+    Publisher: OpenSSL Win64 Installer Team
+    DisplayVersion: 3.6.2
+    ProductCode: OpenSSL (64-bit)_is1
+- Architecture: x64
+  InstallerType: wix
+  InstallerUrl: https://slproweb.com/download/Win64OpenSSL_Light-3_6_2.msi
+  InstallerSha256: E1AB668110225F05AB80462FE3B661BE0E9C464C51B1B869B47817CD62518AB7
+  ProductCode: '{7E4C9A2B-5D1F-4B83-A6E0-2F9C3D8B1A54}'
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+  AppsAndFeaturesEntries:
+  - DisplayName: OpenSSL 3.6.2 Light (64-bit)
+    Publisher: OpenSSL Win64 Installer Team
+    DisplayVersion: 3.6.2
+    ProductCode: '{7E4C9A2B-5D1F-4B83-A6E0-2F9C3D8B1A54}'
+    UpgradeCode: '{3A5F1D9E-2C7B-4F08-B4E6-8D2A0C6F9B17}'
+ManifestType: installer
+ManifestVersion: 1.10.0

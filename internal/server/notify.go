@@ -340,6 +340,26 @@ func (r *deliveryRound) alert(ctx context.Context, a store.Alert) {
 	}
 }
 
+// mergeAddrs: a, then the addresses of b not already in a (case-insensitive).
+func mergeAddrs(a, b []string) []string {
+	out := append([]string{}, a...)
+	seen := map[string]bool{}
+	for _, x := range a {
+		if p, err := mail.ParseAddress(x); err == nil {
+			seen[strings.ToLower(p.Address)] = true
+		}
+	}
+	for _, x := range b {
+		p, err := mail.ParseAddress(x)
+		if err != nil || seen[strings.ToLower(p.Address)] {
+			continue // a stored user e-mail that is not an address is skipped, not fatal
+		}
+		seen[strings.ToLower(p.Address)] = true
+		out = append(out, p.Address)
+	}
+	return out
+}
+
 func parseRFC3339(v string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, v)
 	return t
@@ -363,6 +383,12 @@ func (s *Server) sendChannel(ctx context.Context, set store.NotifySettings, ch s
 		rcpts := e.To
 		if to != "" {
 			rcpts = []string{to}
+		} else if e.NotifyApprovers && a.Kind == store.EventDeploymentAwaitingApproval && a.ObjectType == "deployment" {
+			approvers, err := s.store.DeploymentApproverEmails(ctx, a.ObjectID)
+			if err != nil {
+				return err
+			}
+			rcpts = mergeAddrs(rcpts, approvers)
 		}
 		subject, body := alertMail(a, s.alertLink(set, a))
 		return m.send(rcpts, subject, body)
@@ -894,6 +920,49 @@ func checkHTTPURL(raw string) error {
 
 // ---- validation ----
 
+// checkSMSURLTemplate renders the gateway URL template with plain values and
+// with values full of URL metacharacters (alert messages hold spaces, '&',
+// '#', '?', '/'). Both must give the same scheme, host, path shape and
+// query parameter names: a value inserted without urlquery would otherwise
+// break the request or inject parameters at send time.
+func checkSMSURLTemplate(t *template.Template) error {
+	render := func(d smsData) (*url.URL, error) {
+		var b bytes.Buffer
+		if err := t.Execute(&b, d); err != nil {
+			return nil, err
+		}
+		if err := checkHTTPURL(b.String()); err != nil {
+			return nil, err
+		}
+		return url.Parse(b.String())
+	}
+	plain, err := render(smsData{To: "+10000000000", Message: "test", Severity: "critical", Kind: "test"})
+	if err != nil {
+		return err
+	}
+	odd, err := render(smsData{To: "+1 000&x=1#y", Message: "a b&c=d#e?f/g", Severity: "critical", Kind: "a&b"})
+	if err == nil && (odd.Scheme != plain.Scheme || odd.Host != plain.Host || odd.Fragment != "" || odd.RawFragment != "" ||
+		strings.Count(odd.EscapedPath(), "/") != strings.Count(plain.EscapedPath(), "/") || !sameKeys(odd.Query(), plain.Query())) {
+		err = errors.New("a value is inserted without escaping")
+	}
+	if err != nil {
+		return fmt.Errorf("%v: write {{urlquery .To}} and {{urlquery .Message}} (and urlquery for .Severity and .Kind) in the URL", err)
+	}
+	return nil
+}
+
+func sameKeys(a, b url.Values) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 var headerName = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]+$`)
 
 func hasCRLF(v string) bool { return strings.ContainsAny(v, "\r\n") }
@@ -1013,11 +1082,7 @@ func validateNotify(set store.NotifySettings) error {
 				return bad("sms.http.url: %v", err)
 			}
 			if h.URL != "" {
-				var u bytes.Buffer
-				if err := t.Execute(&u, smsData{To: "+10000000000", Message: "test", Severity: "critical", Kind: "test"}); err != nil {
-					return bad("sms.http.url: %v", err)
-				}
-				if err := checkHTTPURL(u.String()); err != nil {
+				if err := checkSMSURLTemplate(t); err != nil {
 					return bad("sms.http.url: %v", err)
 				}
 			}

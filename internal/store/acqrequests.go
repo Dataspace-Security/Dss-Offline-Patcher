@@ -130,19 +130,21 @@ func (s *Store) ListAcqRequests(ctx context.Context, limit int) ([]AcqRequestRec
 				it.Status = "seen"
 			}
 			onItsWay := false
+			note := "" // a fetched item's note (e.g. winget dependencies to deploy first)
 			if res, ok := results[itemResultKey(r.RequestID, it.Kind, it.Key, it.Version)]; ok {
 				switch res.result {
 				case "unsupported", "failed":
 					it.Status, it.Reason = res.result, res.reason
 				default: // fetched / already_sent: on its way (or here)
-					it.Status, onItsWay = "seen", true
+					it.Status, onItsWay, note = "seen", true, res.note
+					it.Reason = note
 				}
 			}
 			if (it.Status == "requested" || it.Status == "seen") && !onItsWay && last.missed(r.RequestID, r.CreatedAt) {
 				it.Status, it.Reason = "stale", "the acquisition run at "+last.finishedAt+" did not pick this request up"
 			}
 			if pid, at := pkgs.find(*it, r.CreatedAt); pid != "" {
-				it.Status, it.PackageID, it.FulfilledAt, it.Reason = "fulfilled", pid, at, ""
+				it.Status, it.PackageID, it.FulfilledAt, it.Reason = "fulfilled", pid, at, note
 			}
 		}
 	}
@@ -232,7 +234,10 @@ func (s *Store) lastAcqRun(ctx context.Context) (acqRun, error) {
 	return run, nil
 }
 
-type itemResult struct{ result, reason string }
+// itemResult: the newest result for an item and its reason; note is the
+// reason of the newest "fetched" result (pmctl's note on the package, e.g.
+// winget dependencies), which later already_sent results do not repeat.
+type itemResult struct{ result, reason, note string }
 
 // itemResultKey identifies one requested item across status reports: app
 // ids and KBs are case-insensitive, versions and architectures exact apart
@@ -262,9 +267,14 @@ func (s *Store) itemResults(ctx context.Context) (map[string]itemResult, error) 
 			continue
 		}
 		k := itemResultKey(rid.String, kind.String, key.String, version.String)
-		if _, newer := out[k]; !newer {
-			out[k] = itemResult{result: result.String, reason: truncate(reason.String, 300)}
+		cur, seen := out[k]
+		if !seen {
+			cur = itemResult{result: result.String, reason: truncate(reason.String, 300)}
 		}
+		if cur.note == "" && result.String == "fetched" {
+			cur.note = truncate(reason.String, 300)
+		}
+		out[k] = cur
 	}
 	return out, rows.Err()
 }

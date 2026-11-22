@@ -1,21 +1,14 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, downloadFile, downloadFileNamed, errMsg } from "../api";
 import { paths } from "../paths";
-import { SortTh, useSort } from "../components/sortable";
+import { SEVERITIES, SortTh, severityRank, useSort } from "../components/sortable";
 import { Empty, ErrorBanner, PageHeader, Pill, RelTime, Time } from "../components/ui";
 import { personName } from "../auth";
 import type { ComplianceReport, DeploymentRecord, SeverityStats } from "../types";
 import { fmtShortTime, fmtTime, useLoad } from "../util";
 import { Severity } from "./Catalog";
 
-const SEVERITIES = ["critical", "important", "moderate", "low"];
-
-/** Sorts severities by risk: ascending puts critical first. */
-export function severityRank(s: string | undefined): number {
-  const i = SEVERITIES.indexOf((s ?? "").toLowerCase());
-  return i < 0 ? SEVERITIES.length : i;
-}
 
 /** Days as a sort value: "not reached yet" (negative) sorts last. */
 function daysKey(n: number | undefined): number | null {
@@ -253,9 +246,10 @@ function DeploymentAccountability() {
   const { data, error } = useLoad(() => api.get<DeploymentRecord[]>("/api/reports/deployments"), [], 60000);
   const [q, setQ] = useState("");
   const needle = q.trim().toLowerCase();
-  const rows = (data ?? []).filter((d) => !needle || [d.name, d.deployment_id, d.package_id, d.title, d.kb, d.state, d.created_by,
+  // Memoised: useSort re-sorts whenever it gets a new array.
+  const rows = useMemo(() => (data ?? []).filter((d) => !needle || [d.name, d.deployment_id, d.package_id, d.title, d.kb, d.state, d.created_by,
     ...d.approvals.flatMap((a) => [a.by, a.reason]), ...d.package_approvals.flatMap((a) => [a.by, a.reason])]
-    .some((v) => (v ?? "").toLowerCase().includes(needle)));
+    .some((v) => (v ?? "").toLowerCase().includes(needle))), [data, needle]);
   const sort = useSort<DeploymentRecord>(rows, {
     deployment: (d) => d.name || d.deployment_id,
     package: (d) => d.title || d.package_id,

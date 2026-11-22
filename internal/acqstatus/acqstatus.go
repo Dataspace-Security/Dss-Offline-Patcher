@@ -111,6 +111,8 @@ type ItemResult struct {
 	Key       string `json:"key"`     // winget id or KB number
 	Version   string `json:"version"` // app version, or the KB's arch
 	Result    string `json:"result"`  // fetched | already_sent | unsupported | failed
+	// Reason: why it was not fetched (unsupported / failed), or a note on a
+	// fetched item (e.g. winget dependencies the endpoints need first).
 	Reason    string `json:"reason,omitempty"`
 	PackageID string `json:"package_id,omitempty"`
 }

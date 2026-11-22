@@ -65,13 +65,14 @@ func (s *Server) fleetDay(ctx context.Context, day string) (store.FleetDay, erro
 		Day:               day,
 		Endpoints:         sm.Endpoints.Total,
 		Compliant:         by["compliant"],
-		UpdatesAvailable:  by["updates_available"] + by["noncompliant"] + by["out_of_support"],
+		UpdatesAvailable:  by["updates_available"] + by["noncompliant"] + by["out_of_support"] + by["unverified"],
 		Failed:            by["failed"] + by["lost_after_install"],
 		Offline:           by["offline"] + by["stale"],
 		CriticalMissing:   rep.BySeverity["critical"].Outstanding,
 		ImportantMissing:  rep.BySeverity["important"].Outstanding,
 		DeploymentsDone:   done,
 		DeploymentsFailed: failedDeps,
+		RestartPending:    by["pending_reboot"],
 	}, nil
 }
 

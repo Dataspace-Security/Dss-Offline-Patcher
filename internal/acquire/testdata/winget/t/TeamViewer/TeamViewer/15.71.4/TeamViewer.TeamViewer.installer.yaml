@@ -1,0 +1,34 @@
+# Test fixture written from the public winget-pkgs manifest of this package (installer
+# types, scopes, switches, MinimumOSVersion, Dependencies, AppsAndFeaturesEntries);
+# not a recording: InstallerSha256 values are placeholders.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: TeamViewer.TeamViewer
+PackageVersion: 15.71.4
+InstallerType: exe
+Scope: machine
+UpgradeBehavior: install
+Protocols:
+- teamviewerapi
+- tvcontrol1
+- tvsendfile1
+FileExtensions:
+- tvc
+- tvs
+ProductCode: TeamViewer
+ReleaseDate: 2026-11-12
+AppsAndFeaturesEntries:
+- DisplayName: TeamViewer
+  Publisher: TeamViewer
+  DisplayVersion: 15.71.4
+  ProductCode: TeamViewer
+ElevationRequirement: elevatesSelf
+Installers:
+- Architecture: x86
+  InstallerUrl: https://dl.teamviewer.com/download/version_15x/update/15.71.4/TeamViewer_Setup.exe
+  InstallerSha256: 24BBB6B7899D1F9A22D68E5E4A7BD0EB7E11E9D57CCDB2374A51320C4D823ABE
+- Architecture: x64
+  InstallerUrl: https://dl.teamviewer.com/download/version_15x/update/15.71.4/TeamViewer_Setup_x64.exe
+  InstallerSha256: 335A790A08468C8E43E0524115036D0B6EF50C7D31602061B9B697617E471EDE
+ManifestType: installer
+ManifestVersion: 1.10.0

@@ -83,16 +83,34 @@ func (s *Store) EndpointHistory(ctx context.Context, id string) ([]PatchHistoryE
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Approvals and timelines in one query each (not two per deployment:
+	// the console polls this view).
+	byDep := make(map[string]*PatchHistoryEntry, len(out))
 	for i := range out {
-		h := &out[i]
-		d := Deployment{DeploymentID: h.DeploymentID}
-		if err := fillApprovals(ctx, s.db, &d); err != nil {
-			return nil, fmt.Errorf("loading approvals of %s: %w", h.DeploymentID, err)
-		}
-		h.Approvals = d.Approvals
-		if err := s.fillTimeline(ctx, h, id); err != nil {
+		byDep[out[i].DeploymentID] = &out[i]
+	}
+	ar, err := s.db.QueryContext(ctx, `SELECT deployment_id, approver, reason, at FROM deployment_approvals
+		WHERE deployment_id IN (SELECT deployment_id FROM targets WHERE endpoint_id=?) ORDER BY at, approver`, id)
+	if err != nil {
+		return nil, fmt.Errorf("loading approvals: %w", err)
+	}
+	for ar.Next() {
+		var dep string
+		var a Approval
+		if err := ar.Scan(&dep, &a.By, &a.Reason, &a.At); err != nil {
+			ar.Close()
 			return nil, err
 		}
+		if h := byDep[dep]; h != nil {
+			h.Approvals = append(h.Approvals, a)
+		}
+	}
+	ar.Close()
+	if err := ar.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fillTimelines(ctx, byDep, id); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -105,19 +123,23 @@ var historyEvents = map[string]string{
 	"install_unverified": "Installed, but the inventory does not confirm it yet",
 }
 
-// fillTimeline reads the target's state changes from the audit trail
-// (object_id "<deployment>/<endpoint>", indexed).
-func (s *Store) fillTimeline(ctx context.Context, h *PatchHistoryEntry, endpointID string) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT ts, actor, action, details FROM audit WHERE object_id=? AND action LIKE 'target.%' ORDER BY seq`,
-		h.DeploymentID+"/"+endpointID)
+// fillTimelines reads every target's state changes from the audit trail
+// (object_id "<deployment>/<endpoint>", indexed) in one query.
+func (s *Store) fillTimelines(ctx context.Context, byDep map[string]*PatchHistoryEntry, endpointID string) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT object_id, ts, actor, action, details FROM audit
+		WHERE object_id IN (SELECT deployment_id || '/' || endpoint_id FROM targets WHERE endpoint_id=?) AND action LIKE 'target.%' ORDER BY seq`, endpointID)
 	if err != nil {
-		return fmt.Errorf("loading timeline of %s: %w", h.DeploymentID, err)
+		return fmt.Errorf("loading timelines: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ts, actor, action, det string
-		if err := rows.Scan(&ts, &actor, &action, &det); err != nil {
+		var obj, ts, actor, action, det string
+		if err := rows.Scan(&obj, &ts, &actor, &action, &det); err != nil {
 			return err
+		}
+		h := byDep[strings.TrimSuffix(obj, "/"+endpointID)]
+		if h == nil {
+			continue
 		}
 		c := HistoryChange{At: ts, State: strings.TrimPrefix(action, "target."), Actor: actor}
 		var d struct {

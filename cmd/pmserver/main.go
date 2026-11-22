@@ -629,4 +629,3 @@ func reissueCert(args []string) error {
 		filepath.Join(*dir, pki.ServerCert), strings.Join(hostList, ", "))
 	return nil
 }
-

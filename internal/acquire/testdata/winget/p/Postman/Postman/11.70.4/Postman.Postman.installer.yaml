@@ -1,0 +1,25 @@
+# Test fixture written from the public winget-pkgs manifest of this package (installer
+# types, scopes, switches, MinimumOSVersion, Dependencies, AppsAndFeaturesEntries);
+# not a recording: InstallerSha256 values are placeholders.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: Postman.Postman
+PackageVersion: 11.70.4
+InstallerType: exe
+Scope: user
+UpgradeBehavior: install
+Protocols:
+- postman
+ProductCode: Postman
+ReleaseDate: 2026-11-10
+AppsAndFeaturesEntries:
+- DisplayName: Postman x64 11.70.4
+  Publisher: Postman
+  DisplayVersion: 11.70.4
+  ProductCode: Postman
+Installers:
+- Architecture: x64
+  InstallerUrl: https://dl.pstmn.io/download/version/11.70.4/windows_64
+  InstallerSha256: 8B696F20EAFE61BB7D01D542BC2FC501BE931346A71CB9DF4178363C2090FAC5
+ManifestType: installer
+ManifestVersion: 1.10.0

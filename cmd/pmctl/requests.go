@@ -77,6 +77,11 @@ type requestRun struct {
 	cat       *acquire.Catalog
 	pins      *signerPins // installer signer pins (signerpin.go)
 	ms        *acquire.MSRC
+
+	// notes: package id → what the console should know about a package
+	// fetched this run (its winget dependencies), shown as the item's
+	// reason (acqstatus.ItemResult.Reason).
+	notes map[string]string
 }
 
 // processRequests handles every *.json request in dir and returns the
@@ -203,7 +208,7 @@ func (r *requestRun) attempt(rid, id string, fetch func() error) itemOutcome {
 	err := fetch()
 	if err == nil {
 		r.added(id)
-		return itemOutcome{result: acqstatus.ItemFetched}
+		return itemOutcome{result: acqstatus.ItemFetched, reason: shortReason(r.notes[id])}
 	}
 	o := classify(err)
 	if o.result == acqstatus.ItemUnsupported {
@@ -213,6 +218,15 @@ func (r *requestRun) attempt(rid, id string, fetch func() error) itemOutcome {
 	}
 	r.fail(id, err)
 	return o
+}
+
+// note records what the console should show for a package this run
+// fetches (itemOutcome.reason of a fetched item).
+func (r *requestRun) note(id, s string) {
+	if r.notes == nil {
+		r.notes = map[string]string{}
+	}
+	r.notes[id] = s
 }
 
 // wingetPackageID: <winget id>-<version>[-<arch>], within the manifest's
@@ -257,8 +271,11 @@ func (r *requestRun) fetchWinget(a acqrequest.App, arch string) error {
 	if len(in.PackageDependencies) > 0 {
 		// Not installed automatically: the update fails on endpoints that
 		// lack them (OpenSSL needs the VC++ runtime), so say so up front.
+		deps := strings.Join(in.PackageDependencies, ", ")
 		autoWarn(fmt.Sprintf("%s %s needs %s installed first (winget dependencies); deploy %s before it where endpoints lack it",
-			a.WingetID, m.Version, strings.Join(in.PackageDependencies, ", "), map[bool]string{true: "that", false: "those"}[len(in.PackageDependencies) == 1]))
+			a.WingetID, m.Version, deps, map[bool]string{true: "that", false: "those"}[len(in.PackageDependencies) == 1]))
+		// Also on the request item, so the console row says it.
+		r.note(wingetPackageID(a.WingetID, a.Version, arch), "needs "+deps+" installed first (winget dependencies; not installed automatically)")
 	}
 	switch {
 	case in.IsEXE():

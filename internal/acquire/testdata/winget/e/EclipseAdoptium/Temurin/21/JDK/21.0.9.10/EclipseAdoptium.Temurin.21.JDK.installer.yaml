@@ -1,0 +1,36 @@
+# Test fixture written from the public winget-pkgs manifest of this package (installer
+# types, scopes, switches, MinimumOSVersion, Dependencies, AppsAndFeaturesEntries);
+# not a recording: InstallerSha256 values are placeholders.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: EclipseAdoptium.Temurin.21.JDK
+PackageVersion: 21.0.9.10
+InstallerType: wix
+Scope: machine
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+ReleaseDate: 2025-10-22
+AppsAndFeaturesEntries:
+- DisplayName: Eclipse Temurin JDK with Hotspot 21.0.9+10 (x64)
+  Publisher: Eclipse Adoptium
+  DisplayVersion: 21.0.9.10
+  UpgradeCode: '{0A3D3E3F-8C6A-4E8F-9F0B-2B7C1A6E5D41}'
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.9%2B10/OpenJDK21U-jdk_x64_windows_hotspot_21.0.9_10.msi
+  InstallerSha256: 8F175F5E6D51F3D969FFB2D3816A1FB6BB1CB7535F01FDF2BC5BE9BA0F4AC3F7
+  ProductCode: '{6C2C8A3E-5B1D-4F7A-9E21-3D8B0F4A7C19}'
+- Architecture: arm64
+  InstallerUrl: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.9%2B10/OpenJDK21U-jdk_aarch64_windows_hotspot_21.0.9_10.msi
+  InstallerSha256: 1F6856C638690AE1BA7B5A74378216A6FB90A49E19698A4B7C6606FAA0341BD2
+  ProductCode: '{B3E7F2A1-4C9D-4E6B-8A15-7F0C2D9E1B34}'
+  AppsAndFeaturesEntries:
+  - DisplayName: Eclipse Temurin JDK with Hotspot 21.0.9+10 (aarch64)
+    Publisher: Eclipse Adoptium
+    DisplayVersion: 21.0.9.10
+    UpgradeCode: '{5E2B9C7D-1A3F-4B8E-9C60-4D7A2F1E8B53}'
+ManifestType: installer
+ManifestVersion: 1.10.0

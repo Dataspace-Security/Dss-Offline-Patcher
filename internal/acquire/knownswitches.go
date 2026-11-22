@@ -17,6 +17,12 @@ var knownSilent = map[string]struct{ silentMachine, silentUser, scope string }{
 	// Notion's per-user setup is NSIS (/S); endpoints have that install
 	// rather than the MSIX package (B2).
 	"notion.notion": {"/S", "/S", "user"},
+	// TeamViewer's full and Host setups are NSIS; TeamViewer documents /S
+	// for a silent, machine-wide install (it stops and restarts its own
+	// service). Without a switch the plain "exe" entry is not importable,
+	// so endpoints with the EXE install got no update (B2).
+	"teamviewer.teamviewer":      {"/S", "/S", "machine"},
+	"teamviewer.teamviewer.host": {"/S", "/S", "machine"},
 }
 
 // knownExtraArgs: vetted public properties appended to a known app's silent

@@ -107,6 +107,10 @@ type EmailChannel struct {
 	CAFile     string `json:"ca_file"` // PEM of the internal CA that issued the relay's certificate
 	// MinSeverity: "" = NotifySettings.MinSeverity.
 	MinSeverity string `json:"min_severity"`
+	// NotifyApprovers: a deployment waiting for approval is also mailed to
+	// the people who can approve it (enabled bank users and admins with an
+	// e-mail address, not its creator), besides To.
+	NotifyApprovers bool `json:"notify_approvers"`
 }
 
 // SMSChannel sends a 160-character text through an internal gateway.
@@ -463,6 +467,37 @@ func (s *Store) deploymentCompletedEvent(tx *sql.Tx, d Deployment, reason string
 		what, d.Name, d.PackageID, verified, failed, restart, total, reason)
 	return s.addEvent(tx, EventDeploymentCompleted, "deployment", d.DeploymentID, msg,
 		map[string]any{"verified": verified, "failed": failed, "pending_reboot": restart, "targets": total, "package_id": d.PackageID})
+}
+
+// DeploymentApproverEmails: the e-mail addresses of the people who may
+// approve deployment id: enabled users whose role approves deployments,
+// except its creator (who cannot approve their own deployment).
+func (s *Store) DeploymentApproverEmails(ctx context.Context, deploymentID string) ([]string, error) {
+	var creator string
+	if err := s.db.QueryRowContext(ctx, `SELECT created_by FROM deployments WHERE deployment_id=?`, deploymentID).Scan(&creator); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading deployment %s: %w", deploymentID, err)
+	}
+	users, err := s.ListUsers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing users: %w", err)
+	}
+	var out []string
+	for _, u := range users {
+		if u.Disabled || !CanApproveDeployments(u.Role) || strings.EqualFold(u.Username, trimUser(creator)) {
+			continue
+		}
+		addr := u.Email
+		if addr == "" && strings.Contains(u.Username, "@") {
+			addr = u.Username
+		}
+		if addr != "" && !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, addr) }) {
+			out = append(out, addr)
+		}
+	}
+	return out, nil
 }
 
 // trimUser drops the "user:" actor prefix for messages.

@@ -1,0 +1,39 @@
+# Test fixture written from the public winget-pkgs manifest of this package (installer
+# types, scopes, switches, MinimumOSVersion, Dependencies, AppsAndFeaturesEntries);
+# not a recording: InstallerSha256 values are placeholders.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: OpenJS.NodeJS.LTS
+PackageVersion: 24.11.1
+InstallerType: wix
+Scope: machine
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+Commands:
+- node
+- npm
+- npx
+ReleaseDate: 2025-11-11
+AppsAndFeaturesEntries:
+- DisplayName: Node.js
+  Publisher: Node.js Foundation
+  DisplayVersion: 24.11.1
+  UpgradeCode: '{47C07A3A-42EF-4213-A85D-8F5A59077C28}'
+Installers:
+- Architecture: x86
+  InstallerUrl: https://nodejs.org/dist/v24.11.1/node-v24.11.1-x86.msi
+  InstallerSha256: 6BF8A32E9DC5F295738B23CFDFDCE2C9FBE7F04CB19899A406FAD97E7164B742
+  ProductCode: '{2E5C8F1A-9B3D-4C76-A01E-5F8B2D4C7A93}'
+- Architecture: x64
+  InstallerUrl: https://nodejs.org/dist/v24.11.1/node-v24.11.1-x64.msi
+  InstallerSha256: B961453695E26F5407DC9A3AD8EBC8C0FCB822574FAA546E2FBB6FE4341F2F64
+  ProductCode: '{9A1F4C7E-3D2B-4E85-B6C0-1A8E5F2D9C47}'
+- Architecture: arm64
+  InstallerUrl: https://nodejs.org/dist/v24.11.1/node-v24.11.1-arm64.msi
+  InstallerSha256: A17E9395297E66F97FE6B55159EBB4F8069560AD264C60CCDA544E1BECC2422C
+  ProductCode: '{C4B8E2D1-6F3A-4D97-8E52-0B7F1C9A3D68}'
+ManifestType: installer
+ManifestVersion: 1.10.0

@@ -27,11 +27,13 @@ const FLEET_GROUP_DEFS: Omit<FleetGroup, "count">[] = [
   { key: "compliant", label: "Compliant", statuses: ["compliant"], fill: "--green-solid",
     help: "Checking in, nothing missing and no deployment problem." },
   { key: "restart", label: "Installed, restart needed", statuses: ["pending_reboot"], fill: "--blue-solid",
-    help: "The patch is installed; the machine must restart to finish. It counts as compliant once it restarts and its inventory confirms the update." },
+    help: "The patch is installed; the machine must restart to finish. It counts as compliant once it restarts and its inventory confirms the update. Open a machine and use Restart now to restart it outside its maintenance window." },
   { key: "updates", label: "Updates available", statuses: ["updates_available"], fill: "--amber-solid",
     help: "Checking in, but Windows or application updates are missing." },
   { key: "patching", label: "Being patched", statuses: ["noncompliant"], fill: "--amber-solid", hatch: true,
     help: "A deployment is downloading or installing on this machine, or waiting for its inventory to confirm the install." },
+  { key: "unverified", label: "Installed, not confirmed", statuses: ["unverified"], fill: "--blue-solid", hatch: true,
+    help: "The installer reported success and the deployment is finished, but the machine's inventory never showed the update. Open the endpoint to see which install and why." },
   { key: "unsupported", label: "Windows no longer updated", statuses: ["out_of_support"], fill: "--purple-solid",
     help: "This Windows version gets no more security updates. Upgrade it." },
   { key: "failed", label: "Failed", statuses: ["failed", "lost_after_install"], fill: "--red-solid",
@@ -171,6 +173,8 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 export type FleetDay = {
   day: string; endpoints: number; compliant: number; updates_available: number; failed: number; offline: number;
   critical_missing: number; important_missing: number; deployments_done: number; deployments_failed: number; taken_at: string;
+  /** Machines with the patch installed, waiting only for a restart (absent in snapshots older than this field). */
+  restart_pending?: number;
 };
 export type FleetTrend = { days: number; today: string; rows: FleetDay[] };
 
@@ -193,6 +197,8 @@ export function trendSeries(trend: FleetTrend) {
     // A day with no enrolled machine has no compliance share (not 0 %).
     compliantPct: rows.map((r) => (r && r.endpoints > 0 ? pctFloor(r.compliant, r.endpoints) : null)),
     updates: rows.map((r) => (r ? r.updates_available : null)),
+    // null before the server recorded it (restart_pending absent or -1), not a false 0.
+    restart: rows.map((r) => (r && (r.restart_pending ?? -1) >= 0 ? r.restart_pending! : null)),
     points: trend.rows.length,
   };
 }

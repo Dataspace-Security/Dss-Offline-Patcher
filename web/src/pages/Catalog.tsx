@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, enc, qs } from "../api";
 import { paths } from "../paths";
-import { useCan, useMe } from "../auth";
+import { personName, useCan, useMe } from "../auth";
 import { ExeDetails, FormatDetails, KindTag, rollbackBlocker } from "../components/exeParts";
 import { LifecycleTimeline } from "../components/LifecycleTimeline";
 import { FleetLine, PatchThis } from "../components/PatchThis";
 import { approvedBy, fetchFleet, fetchPolicy, isAgentPackage } from "../components/patchPlan";
+import { SortTh, severityRank, useSort } from "../components/sortable";
 import { CopyBox, Empty, ErrorBanner, KV, Mono, PageHeader, Pill, ReasonModal, Time, expandRowProps } from "../components/ui";
 import type { Package, PackageFleet, PackageKind, PackageState } from "../types";
 import { fmtBytes, shortHash, useLoad } from "../util";
@@ -50,7 +51,7 @@ export default function Catalog({ agents = false }: { agents?: boolean }) {
     if (v) n.set(k, v); else n.delete(k);
     setSp(n);
   };
-  const all = (list.data ?? []).filter((p) => isAgentPackage(p) === agents);
+  const all = useMemo(() => (list.data ?? []).filter((p) => isAgentPackage(p) === agents), [list.data, agents]);
   const kindCount = (k: KindFilter) => all.filter((p) => !k || kindGroup(p.kind) === k).length;
   const fleetOf = (id: string): PackageFleet | undefined => needs.data?.[id];
   // In use: waiting for approval, some machine needs it, or a deployment of it is running or failed somewhere.
@@ -62,9 +63,28 @@ export default function Catalog({ agents = false }: { agents?: boolean }) {
   // Until fleet status loads (or if it fails) nothing is hidden.
   const filterNeeded = onlyNeeded && !!needs.data;
   const ofKind = all.filter((p) => !kind || kindGroup(p.kind) === kind);
-  const rows = ofKind.filter((p) => !filterNeeded || inUse(p) || p.package_id === packageId);
+  // Memoised: useSort re-sorts whenever it gets a new array. needs.data is a dependency so the
+  // fleet columns re-sort when fleet status arrives.
+  const rows = useMemo(
+    () => ofKind.filter((p) => !filterNeeded || inUse(p) || p.package_id === packageId),
+    [all, kind, filterNeeded, needs.data, packageId], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const hiddenCount = ofKind.length - rows.length;
   const num = (id: string, f: (x: PackageFleet) => number) => (needs.data ? (fleetOf(id) ? f(fleetOf(id)!) : 0) : undefined);
+  const sort = useSort<Package>(rows, {
+    title: (p) => p.title || p.package_id,
+    kb: (p) => p.kb || p.product_code,
+    severity: (p) => severityRank(p.severity),
+    kind: (p) => p.kind,
+    size: (p) => p.size,
+    state: (p) => p.state,
+    needed: (p) => num(p.package_id, (f) => f.needed),
+    uptodate: (p) => num(p.package_id, (f) => f.up_to_date),
+    deploying: (p) => num(p.package_id, (f) => f.deploying),
+    verified: (p) => num(p.package_id, (f) => f.verified),
+    failed: (p) => num(p.package_id, (f) => f.failed),
+    created: (p) => p.created_at,
+  });
 
   const select = (id: string | null) =>
     navigate({ pathname: pathOf(id), search: sp.toString() ? `?${sp}` : "" });
@@ -123,17 +143,19 @@ export default function Catalog({ agents = false }: { agents?: boolean }) {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Title</th><th>KB / Product</th><th>Severity</th><th>Kind</th>{!packageId && <th>Size</th>}<th>State</th>
-                  <th className="num" title="Endpoints whose inventory shows they still need this patch">Needed</th>
-                  {!packageId && <th className="num" title="Inventory already shows it (or a newer version / superseding KB)">Up to date</th>}
-                  <th className="num" title="Targets in an active or paused deployment that are not finished">Deploying</th>
-                  <th className="num" title="Installed by DSS Patcher and confirmed by inventory">Verified</th>
-                  <th className="num" title="Failed or lost after install">Failed</th>
-                  {!packageId && <th>Created</th>}
+                  {/* With the detail panel open, Kind, Size, Up to date and Created are hidden so the table fits beside it. */}
+                  <SortTh sort={sort} k="title">Title</SortTh><SortTh sort={sort} k="kb">KB / Product</SortTh><SortTh sort={sort} k="severity">Severity</SortTh>
+                  {!packageId && <SortTh sort={sort} k="kind">Kind</SortTh>}{!packageId && <SortTh sort={sort} k="size">Size</SortTh>}<SortTh sort={sort} k="state">State</SortTh>
+                  <SortTh sort={sort} k="needed" className="num" title="Endpoints whose inventory shows they still need this patch">Needed</SortTh>
+                  {!packageId && <SortTh sort={sort} k="uptodate" className="num" title="Inventory already shows it (or a newer version / superseding KB)">Up to date</SortTh>}
+                  <SortTh sort={sort} k="deploying" className="num" title="Targets in an active or paused deployment that are not finished">Deploying</SortTh>
+                  <SortTh sort={sort} k="verified" className="num" title="Installed by DSS Patcher and confirmed by inventory">Verified</SortTh>
+                  <SortTh sort={sort} k="failed" className="num" title="Failed or lost after install">Failed</SortTh>
+                  {!packageId && <SortTh sort={sort} k="created">Created</SortTh>}
                 </tr>
               </thead>
               <tbody>
-                {rows.map((p) => (
+                {sort.sorted.map((p) => (
                   <tr key={p.package_id} {...expandRowProps(packageId === p.package_id, () => select(p.package_id))}>
                     <td>
                       <div className="cell-title">{p.title || p.package_id}</div>
@@ -144,7 +166,7 @@ export default function Catalog({ agents = false }: { agents?: boolean }) {
                     </td>
                     <td><Mono>{p.kb || p.product_code || "—"}</Mono></td>
                     <td><Severity s={p.severity} /></td>
-                    <td><KindTag p={p} /></td>
+                    {!packageId && <td><KindTag p={p} /></td>}
                     {!packageId && <td className="nowrap">{fmtBytes(p.size)}</td>}
                     <td>
                       <Pill state={p.state} />
@@ -322,7 +344,7 @@ function PackagePanel({ id, onClose, onChanged }: { id: string; onClose: () => v
                 <ul className="approvals">
                   {approvals.map((a, i) => (
                     <li key={i}>
-                      <b>{a.by}</b> <Time value={a.at} />
+                      <b title={a.by}>{personName(a.by)}</b> <Time value={a.at} />
                       {a.reason && <div className="cell-sub">{a.reason}</div>}
                     </li>
                   ))}

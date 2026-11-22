@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, enc, errMsg } from "../api";
 import { paths } from "../paths";
@@ -8,6 +8,7 @@ import { packageKindLabel, rollbackBlocker } from "../components/exeParts";
 import { AlreadyRunning, runningDeploymentFrom } from "../components/PatchThis";
 import { TargetPreview, nothingToDo, type TargetSummary } from "../components/TargetPreview";
 import { STAGES_HINT, stageLabel } from "../components/deployLabels";
+import { SortTh, useSort } from "../components/sortable";
 import { CountsBar, Empty, ErrorBanner, Mono, PageHeader, Time, patchScore, scoreTone } from "../components/ui";
 import { networkLimitsText } from "../netlimits";
 import type { Deployment, DeploymentOperation, HealthCheck, NewDeployment, Package, RebootPolicy } from "../types";
@@ -42,6 +43,21 @@ export function DeploymentList() {
   const fleet = useLoad(fetchFleet, []);
   const title = (id: string) => pkgs.data?.find((p) => p.package_id === id)?.title;
   const readyCount = (pkgs.data ?? []).filter((p) => p.state === "approved" && (fleet.data?.[p.package_id]?.needed ?? 0) > 0).length;
+  // Memoised: useSort re-sorts whenever it gets a new array; re-sorted too when the
+  // package titles arrive (the Package column sorts by title).
+  const listRows = useMemo(() => (data ? [...data] : undefined), [data, pkgs.data]);
+  const sort = useSort<Deployment>(listRows, {
+    name: (d) => d.name || d.deployment_id,
+    package: (d) => title(d.package_id) ?? d.package_id,
+    state: (d) => d.state,
+    stage: (d) => ((d.rings?.length ?? 0) > 0 ? Math.min(Math.max(d.current_ring, 0), d.rings!.length - 1) + 1 : null),
+    progress: (d) => {
+      const sc = patchScore(d.counts ?? {});
+      return sc.total > 0 ? sc.pct : null;
+    },
+    pushed: (d) => personName(d.created_by),
+    approved: (d) => approvedByText(d),
+  });
 
   return (
     <>
@@ -62,11 +78,14 @@ export function DeploymentList() {
         <table className="table">
           <thead>
             <tr>
-              <th>Name</th><th>Package</th><th>State</th><th>Stage</th><th style={{ width: "24%" }}>Progress</th><th>Pushed by</th><th>Approved by</th>
+              <SortTh sort={sort} k="name">Name</SortTh><SortTh sort={sort} k="package">Package</SortTh><SortTh sort={sort} k="state">State</SortTh>
+              <SortTh sort={sort} k="stage" title="Current stage number">Stage</SortTh>
+              <SortTh sort={sort} k="progress" style={{ width: "24%" }} title="Share of applicable machines patched">Progress</SortTh>
+              <SortTh sort={sort} k="pushed">Pushed by</SortTh><SortTh sort={sort} k="approved">Approved by</SortTh>
             </tr>
           </thead>
           <tbody>
-            {data.map((d) => (
+            {sort.sorted.map((d) => (
               <tr key={d.deployment_id}>
                 <td>
                   <Link to={`/deployments/${enc(d.deployment_id)}`} className="cell-title">{d.name || d.deployment_id}</Link>

@@ -5,13 +5,14 @@ import { paths } from "../paths";
 import { useCan } from "../auth";
 import { AgentSetupGuide } from "../components/AgentSetup";
 import { usedPct } from "../components/Hardware";
+import { SortTh, useSort } from "../components/sortable";
 import { windowsRelease } from "../components/dashboard/model";
 import { CopyBox, Empty, ErrorBanner, Modal, PageHeader, Pill, RelTime, Time } from "../components/ui";
 import type { Endpoint, EndpointStatus, EnrollmentToken } from "../types";
 import { fmtBytes, relTime, splitList, useLoad, useNow } from "../util";
 
 const STATUSES: EndpointStatus[] = [
-  "lost_after_install", "offline", "stale", "failed", "out_of_support", "pending_reboot", "exception", "noncompliant",
+  "lost_after_install", "offline", "stale", "failed", "out_of_support", "unverified", "pending_reboot", "exception", "noncompliant",
   "updates_available", "awaiting_checkin", "compliant", "retired",
 ];
 
@@ -55,6 +56,23 @@ export default function Endpoints() {
       .filter((e) => !needle || [e.hostname, e.site, e.owner, ...(e.groups ?? [])].join(" ").toLowerCase().includes(needle))
       .sort((a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || a.hostname.localeCompare(b.hostname));
   }, [data, q, statusFilter.join(","), includeRetired, outdatedOnly, groupFilter, siteFilter, osFilter, agentFilter, critFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // No sort chosen = the order above (worst status first, then hostname).
+  const sort = useSort<Endpoint>(rows, {
+    hostname: (e) => e.hostname,
+    status: (e) => STATUSES.indexOf(e.status),
+    outdated: (e) => (e.missing ? missingTotal(e) : null),
+    os: (e) => `${e.os_version || e.os || ""} ${e.build || ""}`.trim(),
+    arch: (e) => e.arch,
+    ram: (e) => e.hardware?.memory_bytes || null,
+    disk: (e) => fullestDisk(e)?.free_bytes,
+    groups: (e) => (e.groups ?? []).join(", "),
+    site: (e) => e.site,
+    owner: (e) => e.owner,
+    lastseen: (e) => e.last_seen,
+    invage: (e) => e.inventory_at,
+    reboot: (e) => (e.reboot_pending ? 0 : 1),
+  });
 
   const live = (data ?? []).filter((e) => e.status !== "retired");
   const groupOptions = [...new Set(live.flatMap((e) => e.groups ?? []))].sort();
@@ -184,12 +202,19 @@ export default function Endpoints() {
                   <input type="checkbox" className="rowcheck" checked={allOn} onChange={toggleAll} aria-label="Select all" />
                 </th>
               )}
-              <th>Hostname</th><th>Status</th><th title="Missing Windows updates + application updates (update intelligence); ready = approved packages it needs">Outdated</th><th>OS</th><th>Arch</th><th>RAM</th><th>Disk free</th><th>Groups</th><th>Site</th><th>Owner</th>
-              <th>Last seen</th><th>Inventory age</th><th>Reboot</th>
+              <SortTh sort={sort} k="hostname">Hostname</SortTh>
+              <SortTh sort={sort} k="status" title="Worst status first">Status</SortTh>
+              <SortTh sort={sort} k="outdated" title="Missing Windows updates + application updates (update intelligence); ready = approved packages it needs">Outdated</SortTh>
+              <SortTh sort={sort} k="os">OS</SortTh><SortTh sort={sort} k="arch">Arch</SortTh><SortTh sort={sort} k="ram">RAM</SortTh>
+              <SortTh sort={sort} k="disk" title="Free space on the fullest disk">Disk free</SortTh>
+              <SortTh sort={sort} k="groups">Groups</SortTh><SortTh sort={sort} k="site">Site</SortTh><SortTh sort={sort} k="owner">Owner</SortTh>
+              <SortTh sort={sort} k="lastseen" title="Ascending = longest silent first">Last seen</SortTh>
+              <SortTh sort={sort} k="invage" title="Ascending = oldest inventory first">Inventory age</SortTh>
+              <SortTh sort={sort} k="reboot" title="Ascending = restart pending first">Reboot</SortTh>
             </tr>
           </thead>
           <tbody>
-            {rows.map((e) => (
+            {sort.sorted.map((e) => (
               <tr key={e.endpoint_id}
                   className={e.status === "retired" ? "row-disabled" : e.status === "offline" || e.status === "stale" ? "row-silent" : selected.has(e.endpoint_id) ? "selected" : ""}>
                 {canEdit && (
@@ -468,10 +493,14 @@ function EnrollmentModal({ onClose, knownGroups, groupCounts, knownSites, siteCo
 
 // Free space on the endpoint's fullest disk, coloured when it runs low
 // (patches need room to download and install).
-function DiskFree({ e }: { e: Endpoint }) {
+/** The disk with the highest used share, or undefined when none is reported. */
+function fullestDisk(e: Endpoint) {
   const disks = e.hardware?.disks ?? [];
-  if (!disks.length) return <span className="muted">—</span>;
-  const d = disks.reduce((a, b) => (usedPct(b) > usedPct(a) ? b : a));
+  return disks.length ? disks.reduce((a, b) => (usedPct(b) > usedPct(a) ? b : a)) : undefined;
+}
+function DiskFree({ e }: { e: Endpoint }) {
+  const d = fullestDisk(e);
+  if (!d) return <span className="muted">—</span>;
   const pct = usedPct(d);
   return (
     <span className={pct >= 90 ? "text-red" : pct >= 75 ? "text-amber" : ""} title={`${d.mount}: ${fmtBytes(d.free_bytes)} free of ${fmtBytes(d.total_bytes)} (${pct}% used)`}>

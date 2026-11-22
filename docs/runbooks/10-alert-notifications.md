@@ -51,9 +51,13 @@ Sign in as super admin → **Settings → Notifications**.
      password is encrypted at rest with the server's MFA key and never shown again. Alternatively put
      it in a file (`chmod 600`, owner `offpatch`) and enter *password file*.
    - Tick **Never send without TLS**.
+   - Optional: tick **Also e-mail the people who can approve when a deployment waits for approval**. The
+     approval request then also goes to every enabled bank user and admin with an e-mail address
+     (never to the person who created the deployment).
    - Tick **Send alerts by e-mail**.
 2. **SMS.**
-   - *Internal HTTP SMS gateway*: *URL* (may use `{{urlquery .To}}`), *Method* (POST), *Body template*
+   - *Internal HTTP SMS gateway*: *URL* (values in the URL must use `urlquery`, e.g. `{{urlquery .To}}`,
+     `{{urlquery .Message}}`; saving refuses a URL that inserts them unescaped), *Method* (POST), *Body template*
      in the gateway's format, e.g. `{"msisdn":{{json .To}},"text":{{json .Message}},"sender":"DSSPATCH"}`
      (empty = `{"to":…,"message":…}`), *Auth header name* (e.g. `Authorization`) and *value*
      (e.g. `Bearer …`; write-only, encrypted at rest), *Gateway CA certificate* if internal.

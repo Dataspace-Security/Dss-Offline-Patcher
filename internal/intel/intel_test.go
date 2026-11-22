@@ -236,8 +236,13 @@ func TestNormalize(t *testing.T) {
 		"Eclipse Temurin JDK with Hotspot 17.0.12+7 (x64)": "eclipsetemurinjdkwithhotspot17", // another Java line
 		"Eclipse Temurin JRE with Hotspot 8u432-b06 (x64)": "eclipsetemurinjrewithhotspot8",
 		"Eclipse Temurin JRE with Hotspot 8u442-b06 (x64)": "eclipsetemurinjrewithhotspot8",
-		"Java(TM) SE Development Kit 21.0.5 (64-bit)":      "javasedevelopmentkit",
+		"Java(TM) SE Development Kit 21.0.5 (64-bit)":      "javasedevelopmentkit21",
+		"Java(TM) SE Development Kit 17.0.13 (64-bit)":     "javasedevelopmentkit17", // another Java line
 		"Windows Update Assistant":                         "windowsupdateassistant",
+		// Not Java: the Java rules leave other names as before.
+		"Acme Tools Update 2":  "acmetoolsupdate2",
+		"Foo Agent 1.2.3+45":   "fooagent45",
+		"Bar Studio 7u3 (x64)": "barstudio7u3",
 	} {
 		if got := Normalize(in); got != want {
 			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)

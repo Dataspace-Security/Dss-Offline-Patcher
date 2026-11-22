@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { paths } from "../../paths";
 import type { Deployment } from "../../types";
 import { Columns, DashCard, EmptyState, LineArea, Skeleton, SrOnly, Swatch, type LinePoint } from "./charts";
-import { trendSeries, weeklyDeployments, type FleetTrend } from "./model";
+import { pctFloor, trendSeries, weeklyDeployments, type FleetTrend } from "./model";
 
 /** "2026-10-21" → "Oct 21" (local calendar day). */
 function dayLabel(day: string): string {
@@ -58,13 +58,16 @@ export function ComplianceTrend({ trend, error, className = "" }: { trend: Fleet
                     change={delta(s.compliantPct, " pts", true)} />
         <TrendPanel title="Machines with updates available" fill="--amber-solid" unit=" machines" points={points(s.days, s.updates)}
                     change={delta(s.updates, "", false)} />
+        <TrendPanel title="Installed, restart needed" fill="--blue-solid" unit=" machines" points={points(s.days, s.restart)}
+                    change={delta(s.restart, "", false)} />
       </div>
       <SrOnly>
         <table>
           <caption>Daily fleet snapshots</caption>
-          <thead><tr><th>Day</th><th>Machines</th><th>Compliant</th><th>Updates available</th><th>Failed</th><th>Offline or stale</th></tr></thead>
+          <thead><tr><th>Day</th><th>Machines</th><th>Compliant</th><th>Updates available</th><th>Failed</th><th>Offline or stale</th><th>Restart needed</th><th>Patch applied (incl. restart needed)</th></tr></thead>
           <tbody>{trend.rows.map((r) => (
-            <tr key={r.day}><td>{r.day}</td><td>{r.endpoints}</td><td>{r.compliant}</td><td>{r.updates_available}</td><td>{r.failed}</td><td>{r.offline}</td></tr>
+            <tr key={r.day}><td>{r.day}</td><td>{r.endpoints}</td><td>{r.compliant}</td><td>{r.updates_available}</td><td>{r.failed}</td><td>{r.offline}</td><td>{(r.restart_pending ?? -1) >= 0 ? r.restart_pending : "—"}</td>
+              <td>{r.endpoints > 0 && (r.restart_pending ?? -1) >= 0 ? `${pctFloor(r.compliant + r.restart_pending!, r.endpoints)}%` : "—"}</td></tr>
           ))}</tbody>
         </table>
       </SrOnly>

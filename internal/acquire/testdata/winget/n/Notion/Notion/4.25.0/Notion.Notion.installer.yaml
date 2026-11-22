@@ -1,0 +1,38 @@
+# Test fixture written from the public winget-pkgs manifest of this package (installer
+# types, scopes, switches, MinimumOSVersion, Dependencies, AppsAndFeaturesEntries);
+# not a recording: InstallerSha256 values are placeholders.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: Notion.Notion
+PackageVersion: 4.25.0
+UpgradeBehavior: install
+Protocols:
+- notion
+ReleaseDate: 2026-11-04
+Installers:
+- Architecture: x64
+  InstallerType: exe
+  Scope: user
+  InstallerUrl: https://desktop-release.notion-static.com/Notion%20Setup%204.25.0.exe
+  InstallerSha256: A50262DAAF9736F14161EB455487FB572A60FCDAC1CF94AA1F122FB1D3AE146B
+  ProductCode: 5c1e4c1a-6d8b-5a3f-9b2e-1f0d7a4c8e36
+  AppsAndFeaturesEntries:
+  - DisplayName: Notion 4.25.0
+    Publisher: Notion Labs, Inc
+    DisplayVersion: 4.25.0
+    ProductCode: 5c1e4c1a-6d8b-5a3f-9b2e-1f0d7a4c8e36
+- Architecture: x64
+  InstallerType: msix
+  InstallerUrl: https://desktop-release.notion-static.com/Notion-4.25.0-x64.msix
+  InstallerSha256: 01F1B9E281FBA6BB9231780C52FC215C880F6FA659ACF1316271B00129B2DBA3
+  SignatureSha256: C665D7A13252B32575C170786C2C7A1BD60FDD68DF556A6E142C77E1CDAA9EB2
+  PackageFamilyName: NotionLabsInc.Notion_8a2b5e5x9mf4c
+  MinimumOSVersion: 10.0.19041.0
+- Architecture: arm64
+  InstallerType: msix
+  InstallerUrl: https://desktop-release.notion-static.com/Notion-4.25.0-arm64.msix
+  InstallerSha256: B7587B87DDA222C1EF9A4E1FBBD608709DE25E58D1A3FFA3C44E7006ACCFE1E6
+  PackageFamilyName: NotionLabsInc.Notion_8a2b5e5x9mf4c
+  MinimumOSVersion: 10.0.19041.0
+ManifestType: installer
+ManifestVersion: 1.10.0

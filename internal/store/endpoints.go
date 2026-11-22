@@ -197,6 +197,12 @@ func (s *Store) deriveStatus(e Endpoint, targets []Target, th Thresholds) string
 		if t.Operation == "rollback" && t.State != "failed" && t.State != "pending_reboot" && t.State != "lost_after_install" {
 			continue // a rollback in progress does not make the endpoint noncompliant
 		}
+		if t.State == "installed" && t.DeploymentState == "completed" {
+			// The installer reported success, the deployment is over, and
+			// the inventory never confirmed it: not "being patched" any more.
+			has["installed_unconfirmed"] = true
+			continue
+		}
 		has[t.State] = true
 	}
 	// An endpoint that went silent right after an install is the loudest signal.
@@ -227,6 +233,11 @@ func (s *Store) deriveStatus(e Endpoint, targets []Target, th Thresholds) string
 		return "exception"
 	case has["pending"] || has["deferred"] || has["downloading"] || has["downloaded"] || has["installing"] || has["installed"]:
 		return "noncompliant"
+	case has["installed_unconfirmed"]:
+		// B7 (b): not compliant (nothing proves the patch is there), but
+		// nothing is running either: an install to look at, e.g. a
+		// checkpoint whose revision the inventory cannot show.
+		return "unverified"
 	}
 	return "compliant"
 }
@@ -234,7 +245,7 @@ func (s *Store) deriveStatus(e Endpoint, targets []Target, th Thresholds) string
 // EndpointStatuses lists every status an active endpoint can have (the
 // summary reports each, zero or not). updates_available and out_of_support
 // are set by the API from update intelligence (they refine compliant).
-var EndpointStatuses = []string{"compliant", "updates_available", "out_of_support", "noncompliant", "pending_reboot", "failed", "exception",
+var EndpointStatuses = []string{"compliant", "updates_available", "out_of_support", "noncompliant", "unverified", "pending_reboot", "failed", "exception",
 	"stale", "offline", "lost_after_install", "awaiting_checkin"}
 
 // relevantTargets: targets in deployments that still matter (not cancelled).

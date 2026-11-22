@@ -46,8 +46,7 @@ func installMsu(ctx context.Context, sys, file, logPath string) Result {
 	restore, err := enableDisabledService(wuService)
 	if err != nil {
 		d := dismMsu(ctx, sys, file)
-		d.Detail = fmt.Sprintf("Windows Update service is disabled and could not be set to Manual (%v): installed with DISM instead; %s", err, d.Detail)
-		return d
+		return withInstallNote(d, fmt.Sprintf("Windows Update service is disabled and could not be set to Manual (%v): DISM was used instead of wusa", err))
 	}
 	r = wusa()
 	note := "Windows Update service was disabled: set to Manual for this install"
@@ -56,8 +55,7 @@ func installMsu(ctx context.Context, sys, file, logPath string) Result {
 	} else {
 		note += " and set back to Disabled afterwards"
 	}
-	r.Detail = note + "; " + r.Detail
-	return r
+	return withInstallNote(r, note)
 }
 
 // dismMsu installs an .msu with DISM (no Windows Update service needed).

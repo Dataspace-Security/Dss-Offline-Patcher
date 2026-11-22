@@ -389,6 +389,10 @@ var (
 	javaBuildRe  = regexp.MustCompile(`\b(\d+)(\.\d+)+\+\d+\b`)
 	javaUpdateRe = regexp.MustCompile(`\b(\d+)u\d+(-b\d+)?\b`)
 	updateNRe    = regexp.MustCompile(`\bupdate \d+\b`)
+	// javaNameRe: a Java runtime or JDK display name (Oracle, Temurin,
+	// OpenJDK builds, Corretto, Zulu, Liberica, Semeru).
+	javaDottedRe = regexp.MustCompile(`\bv?(\d+)(\.\d+)+\b`)
+	javaNameRe   = regexp.MustCompile(`\b(java|jdk|jre|openjdk|temurin|corretto|zulu|liberica|semeru)\b`)
 	archRe       = regexp.MustCompile(`\b(x64|x86|amd64|arm64|64-bit|32-bit|64 bit|32 bit|win64|win32)\b`)
 	nonAlnum     = regexp.MustCompile(`[^\p{L}\p{N}]+`) // keep letters of every script
 )
@@ -403,10 +407,20 @@ var (
 func Normalize(s string) string {
 	s = strings.ToLower(s)
 	s = parenRe.ReplaceAllString(s, " ")
-	s = javaBuildRe.ReplaceAllString(s, " $1 ")
+	// Java's version styles only for Java names: "Update 2" or "1.2+3" in
+	// another app's name keep their old normal form (and match keys).
+	java := javaNameRe.MatchString(s)
+	if java {
+		// Keep the major (the Java line) of "21.0.5+11" and of Oracle's
+		// plain "21.0.5": JDK 17 and JDK 21 are different apps.
+		s = javaBuildRe.ReplaceAllString(s, " $1 ")
+		s = javaDottedRe.ReplaceAllString(s, " $1 ")
+	}
 	s = versionRe.ReplaceAllString(s, " ")
-	s = javaUpdateRe.ReplaceAllString(s, " $1 ")
-	s = updateNRe.ReplaceAllString(s, " ")
+	if java {
+		s = javaUpdateRe.ReplaceAllString(s, " $1 ")
+		s = updateNRe.ReplaceAllString(s, " ")
+	}
 	s = archRe.ReplaceAllString(s, " ")
 	return nonAlnum.ReplaceAllString(s, "")
 }

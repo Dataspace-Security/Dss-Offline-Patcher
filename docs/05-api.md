@@ -346,8 +346,11 @@ Behaviour:
 | `GET /api/updates`, `GET /api/fleet/status`, `GET /api/endpoints/{id}/updates` | viewer | `requested` (`AcquisitionRequestRef`) gains `reason` (for `unsupported` / `failed`); status rank for a KB requested for several architectures: `requested` 0, `seen` / `failed` / `unsupported` 1, `fulfilled` 2 (least advanced wins; on a tie the one with a reason). `GET /api/endpoints/{id}/updates` rows (`os[]`, `apps[]`) now carry `requested` too. |
 
 ```ts
-type EndpointStatus = "compliant" | "updates_available" | "out_of_support" | "noncompliant" | "pending_reboot" | "failed"
+type EndpointStatus = "compliant" | "updates_available" | "out_of_support" | "noncompliant" | "unverified" | "pending_reboot" | "failed"
   | "exception" | "stale" | "offline" | "lost_after_install" | "awaiting_checkin" | "retired";
+// unverified (B7): a target is "installed" in a deployment that has completed and the inventory never
+// confirmed it. Not compliant; nothing is running either (was counted as noncompliant / "being patched").
+// GET /api/dashboard/trend rows gain restart_pending (machines waiting only for a restart; -1 = not recorded that day).
 type AcquisitionRequestRef = { request_id: string; at: string; status: "requested" | "seen" | "unsupported" | "failed" | "fulfilled"; reason?: string };
 // Acquisition status report (signed, from pmctl auto): Report gains
 type ItemResult = { request_id: string; kind: "app" | "kb"; key: string; version: string /* app version | KB arch */;
@@ -766,7 +769,9 @@ type NotifySettings = {
   min_severity: "info"|"warning"|"critical";   // e-mail and webhook default (default "warning")
   events: string[];               // operational events that notify (default deployment_awaiting_approval, deployment_completed)
   email?: { enabled, addr /* host:port */, from, to: string[], username, password? /* write-only */, password_set,
-            password_file, tls: ""|"starttls"|"implicit"|"none", require_tls, ca_file, min_severity };
+            password_file, tls: ""|"starttls"|"implicit"|"none", require_tls, ca_file, min_severity,
+            notify_approvers /* also mail deployment_awaiting_approval to every enabled user/admin with an
+                                e-mail address except the creator (default false) */ };
   sms?: { enabled, gateway: "http"|"email", recipients: string[], min_severity /* default critical */, include_events,
           http?: { url, method, headers, auth_header, auth_value? /* write-only */, auth_value_set, auth_value_file,
                    body_template, content_type, ca_file } };
@@ -798,8 +803,9 @@ type AlertDelivery = { alert_id, channel: "email"|"sms"|"webhook", status: "pend
 - **SMS text** `[DSS Patcher CRITICAL] <kind>: <message>`, cut to 160 characters. HTTP gateway: one
   request per recipient; `url` and `body_template` are Go templates with `{{.To}} {{.Message}}
   {{.Severity}} {{.Kind}}` and the functions `json` and `urlquery`; default body
-  `{"to":{{json .To}},"message":{{json .Message}}}`. No proxy, no redirects; errors name host and
-  path only.
+  `{"to":{{json .To}},"message":{{json .Message}}}`. Values placed in the URL must go through
+  `urlquery`: saving checks the URL template with values full of `& # ? /` and refuses one that
+  inserts a value unescaped. No proxy, no redirects; errors name host and path only.
 
 ## v1.14 additions — accountability, endpoint patch history, restart-pending (bank feedback 2026-11)
 

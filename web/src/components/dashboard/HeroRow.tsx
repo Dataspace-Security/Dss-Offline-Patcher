@@ -41,6 +41,7 @@ function ComplianceTile({ summary, endpoints, needs }: {
       <div className="dash-tile-label">Patch compliance</div>
       <div className="dash-tile-caption">Machines with no known missing patch and no failed install</div>
       <RadialGauge pct={s.total ? s.pct : null} tone={tone} label="Patch compliance"
+                   extraPct={s.total ? pctFloor(s.compliant + (by?.pending_reboot ?? 0), s.total) - s.pct : 0} extraLabel="installed, restart needed"
                    caption={<span className="num">{s.compliant.toLocaleString()} of {s.total.toLocaleString()}</span>} />
       <div className="dash-tile-foot">
         {s.total === 0
@@ -97,14 +98,15 @@ function AttentionTile({ summary }: { summary: Summary | null }) {
   const silent = v("offline") + v("stale");
   const restart = v("pending_reboot");
   const unsupported = v("out_of_support");
+  const unverified = v("unverified");
   const total = summary.endpoints.total - v("compliant") - v("exception");
   const tone = total === 0 ? "green" : failed + silent > 0 ? "red" : "amber";
   const parts = [
     failed && `${failed} failed`, silent && `${silent} silent`, restart && `${restart} need a restart`,
-    unsupported && `${unsupported} on old Windows`,
+    unsupported && `${unsupported} on old Windows`, unverified && `${unverified} installed but not confirmed`,
   ].filter(Boolean) as string[];
   const notCompliant = ["failed", "lost_after_install", "offline", "stale", "pending_reboot", "out_of_support",
-    "updates_available", "noncompliant", "awaiting_checkin"];
+    "updates_available", "noncompliant", "unverified", "awaiting_checkin"];
   return (
     <Link to={`/endpoints?status=${notCompliant.join(",")}`} className={`dash-tile dash-tile-link dash-tone-${tone}`}
           title="Every enrolled machine that is not compliant and not covered by an exception.">

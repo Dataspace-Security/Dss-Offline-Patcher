@@ -32,7 +32,10 @@ const tok = (name: string) => `var(${name})`;
 
 export type GaugeTone = "green" | "amber" | "red" | "grey";
 
-export function RadialGauge({ pct, tone, label, caption }: { pct: number | null; tone: GaugeTone; label: string; caption: ReactNode }) {
+/** extraPct: a second, blue segment right after the filled one (e.g. machines with the patch installed that only need a restart). */
+export function RadialGauge({ pct, tone, label, caption, extraPct = 0, extraLabel }: {
+  pct: number | null; tone: GaugeTone; label: string; caption: ReactNode; extraPct?: number; extraLabel?: string;
+}) {
   const size = 180;
   const stroke = 14;
   const r = (size - stroke) / 2;
@@ -41,9 +44,11 @@ export function RadialGauge({ pct, tone, label, caption }: { pct: number | null;
   const arc = (circ * sweep) / 360;
   const value = pct === null ? 0 : Math.max(0, Math.min(100, pct));
   const filled = (arc * value) / 100;
+  const extra = pct === null ? 0 : (arc * Math.max(0, Math.min(100 - value, extraPct))) / 100;
   const rotate = 90 + (360 - sweep) / 2; // start at the lower left
   return (
-    <figure className="dash-gauge" role="img" aria-label={`${label}: ${pct === null ? "no data" : `${pct} percent`}`}>
+    <figure className="dash-gauge" role="img"
+            aria-label={`${label}: ${pct === null ? "no data" : `${pct} percent`}${extra > 0 && extraLabel ? `, plus ${extraPct} percent ${extraLabel}` : ""}`}>
       <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} aria-hidden="true">
         <g transform={`rotate(${rotate} ${size / 2} ${size / 2})`}>
           <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={tok(`--${tone}-bg`)} strokeWidth={stroke}
@@ -51,6 +56,12 @@ export function RadialGauge({ pct, tone, label, caption }: { pct: number | null;
           <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={tok(tone === "grey" ? "--grey-solid" : `--${tone}-solid`)}
                   strokeWidth={stroke} strokeLinecap="round" className="dash-gauge-fill"
                   strokeDasharray={`${filled} ${circ}`} opacity={value === 0 ? 0 : 1} />
+          {extra > 0 && (
+            <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={tok("--blue-solid")} strokeWidth={stroke} strokeLinecap="butt"
+                    strokeDasharray={`${extra} ${circ}`} strokeDashoffset={-filled} opacity={0.85}>
+              {extraLabel && <title>{`${extraPct}% ${extraLabel}`}</title>}
+            </circle>
+          )}
         </g>
       </svg>
       <div className="dash-gauge-center">

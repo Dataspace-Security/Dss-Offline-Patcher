@@ -3,11 +3,12 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useCan } from "../auth";
 import { RequestedPill } from "../components/AcqRequestStatus";
-import { FleetBar, StatusCounts, UpdateEndpoints, needsAction, type FleetEndpointStatus } from "../components/fleetStatusParts";
+import { FleetBar, StatusCounts, UpdateEndpoints, needsAction, rowTotal, type FleetEndpointStatus } from "../components/fleetStatusParts";
 import { PatchThis } from "../components/PatchThis";
 import { CantImport, PipelineAction, isRequestable } from "../components/PipelineAction";
 import { cantImportReason, importInfoOf, useLibraryImportability, type ImportInfo } from "../components/importability";
 import { RequestResultBanner } from "../components/RequestResultBanner";
+import { SortTh, severityRank, useSort } from "../components/sortable";
 import { useImportRequest } from "../components/useImportRequest";
 import { fetchFleet } from "../components/patchPlan";
 import { CatalogState, IntelSource } from "../components/UpdatesAvailable";
@@ -125,7 +126,8 @@ export default function PatchUpdates() {
     return inline.length ? inline : neededBy.get(rowKey(r)) ?? [];
   };
 
-  const inView = allRows.filter((r) => view === "all" || needsAction(r));
+  // Memoised so rows (and the sort below) only change when the data or the filters do.
+  const inView = useMemo(() => allRows.filter((r) => view === "all" || needsAction(r)), [allRows, view]);
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return inView
@@ -134,6 +136,17 @@ export default function PatchUpdates() {
         || namesOf(r).some((e) => e.hostname.toLowerCase().includes(needle)))
       .sort((a, b) => b.failed - a.failed || b.outdated - a.outdated || a.name.localeCompare(b.name));
   }, [inView, kind, q, neededBy]); // eslint-disable-line react-hooks/exhaustive-deps
+  // No sort chosen = the order above (most failed, then most outdated, then name).
+  const sort = useSort<FleetStatusRow>(rows, {
+    name: (r) => r.name || r.key,
+    severity: (r) => (r.catalog?.severity ? severityRank(r.catalog.severity) : null),
+    endpoints: (r) => r.outdated + r.failed,
+    catalog: (r) => r.catalog?.state,
+    fleet: (r) => {
+      const total = rowTotal(r);
+      return total ? Math.floor(((r.up_to_date + r.verified) / total) * 100) : null;
+    },
+  });
   const kindCount = (k: Kind) => inView.filter((r) => !k || r.kind === k).length;
   const actionCount = allRows.filter(needsAction).length;
 
@@ -242,11 +255,15 @@ export default function PatchUpdates() {
                          aria-label="Select all importable updates" title="Select every update shown that can be imported (not in the catalog yet, or rejected); updates that can't be imported are left out" />
                 </th>
               )}
-              <th>Update / application</th><th>Severity</th><th>Endpoints</th><th>Catalog</th><th style={{ width: 120 }}>Fleet</th><th className="right">Next step</th>
+              <SortTh sort={sort} k="name">Update / application</SortTh><SortTh sort={sort} k="severity">Severity</SortTh>
+              <SortTh sort={sort} k="endpoints" title="Endpoints that still need it (outdated + failed)">Endpoints</SortTh>
+              <SortTh sort={sort} k="catalog" title="Catalog state; not imported sorts last">Catalog</SortTh>
+              <SortTh sort={sort} k="fleet" style={{ width: 120 }} title="Share of endpoints up to date or verified">Fleet</SortTh>
+              <th className="right">Next step</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
+            {sort.sorted.map((r) => {
               const key = rowKey(r);
               const isOpen = open?.key === key;
               const names = namesOf(r);

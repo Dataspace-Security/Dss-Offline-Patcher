@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, downloadFile, enc, errMsg } from "../api";
 import { personName } from "../auth";
@@ -6,9 +6,8 @@ import { paths } from "../paths";
 import type { PatchHistoryEntry } from "../types";
 import { fmtShortTime, fmtTime, useLoad } from "../util";
 import { Severity } from "../pages/Catalog";
-import { severityRank } from "../pages/Reports";
 import { TargetDetailText } from "./exeParts";
-import { SortTh, useSort } from "./sortable";
+import { SortTh, severityRank, useSort } from "./sortable";
 import { Empty, ErrorBanner, Mono, Pill, TargetPill, Time, expandRowProps, targetLabel } from "./ui";
 
 /** Result groups for the filter: what an operator asks ("what failed on this PC?"). */
@@ -27,7 +26,8 @@ export function PatchHistory({ endpointId, hostname }: { endpointId: string; hos
   const [open, setOpen] = useState<string | null>(null);
   const [dlError, setDlError] = useState<string | null>(null);
   const group = RESULT_GROUPS.find((g) => g.value === result);
-  const rows = (data ?? []).filter((h) => !group || group.states.includes(h.state));
+  // Memoised: useSort re-sorts whenever it gets a new array.
+  const rows = useMemo(() => (data ?? []).filter((h) => !group || group.states.includes(h.state)), [data, group]);
   const sort = useSort<PatchHistoryEntry>(rows, {
     date: (h) => h.created_at,
     package: (h) => h.title || h.package_id,

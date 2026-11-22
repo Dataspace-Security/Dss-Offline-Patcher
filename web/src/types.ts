@@ -69,7 +69,8 @@ export type Package = {
 
 export type EndpointStatus = "compliant" | "noncompliant" | "pending_reboot" | "failed" | "exception" | "stale" | "offline" | "retired"
   | "lost_after_install" // v1.2
-  | "updates_available" | "out_of_support" | "awaiting_checkin"; // P1: honest status (was "compliant" / never checked in)
+  | "updates_available" | "out_of_support" | "awaiting_checkin" // P1: honest status (was "compliant" / never checked in)
+  | "unverified"; // B7: installed by a finished deployment, never confirmed by the inventory
 export type Endpoint = {
   endpoint_id: string; hostname: string; os: string; os_version: string; build: number; arch: string;
   groups: string[]; site: string; owner: string; criticality: string;
@@ -438,6 +439,8 @@ export type NotifyEmail = {
   enabled: boolean; addr: string; from: string; to: string[];
   username: string; password?: string; password_set?: boolean; password_file: string;
   tls: "" | "starttls" | "implicit" | "none"; require_tls: boolean; ca_file: string; min_severity: "" | NotifySeverity;
+  /** Pending approvals also go to the users who can approve (not the creator). */
+  notify_approvers?: boolean;
 };
 export type NotifySMSHTTP = {
   url: string; method: string; headers: Record<string, string> | null; auth_header: string;

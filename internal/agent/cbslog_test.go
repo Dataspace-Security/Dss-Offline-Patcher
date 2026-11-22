@@ -138,3 +138,17 @@ func TestWusaEventTail(t *testing.T) {
 		t.Fatalf("long: %d", len(g))
 	}
 }
+
+// Review fix: a note about how the install ran goes after the result's own
+// first line, so a restart-first deferral still starts with the prefix the
+// server reads, and the wusa log excerpt stays last.
+func TestWithInstallNoteKeepsPrefix(t *testing.T) {
+	r := withInstallNote(classifyInstall("msu", int(int32(-2147021879))), "Windows Update service was disabled: set to Manual")
+	if !strings.HasPrefix(r.Detail, restartFirst) || !strings.Contains(r.Detail, "(Windows Update service was disabled") || r.State != "deferred" {
+		t.Fatalf("%+v", r)
+	}
+	f := withInstallNote(Result{State: "failed", Detail: "wusa 0x800F0922: x" + wusaLogHeader + "event"}, "note")
+	if f.Detail != "wusa 0x800F0922: x (note)"+wusaLogHeader+"event" {
+		t.Fatalf("%q", f.Detail)
+	}
+}

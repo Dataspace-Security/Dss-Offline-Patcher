@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, downloadFileNamed, errMsg, qs } from "../api";
+import { SortTh, useSort } from "../components/sortable";
 import { Empty, ErrorBanner, Mono, PageHeader, Pill, Time } from "../components/ui";
 import type { AuditEvent, AuditVerify } from "../types";
 
@@ -114,6 +115,18 @@ export default function Audit() {
     }
   };
 
+  // Sorts only the events loaded so far (the server pages newest first); "Load more" still
+  // continues from the oldest loaded seq, whatever the sort. events is state: a new array only on load.
+  const sort = useSort<AuditEvent>(events, {
+    seq: (ev) => ev.seq,
+    ts: (ev) => ev.ts,
+    actor: (ev) => ev.actor,
+    action: (ev) => ev.action,
+    object: (ev) => `${ev.object_type} ${ev.object_id}`,
+    outcome: (ev) => ev.outcome,
+    details: (ev) => compact(ev.details),
+  });
+  const loadedHint = "Sorts only the events loaded on this page; use Load more to include older ones";
   const lastSeq = events.length ? events[events.length - 1].seq : undefined;
   const anyFilter = KEYS.some((k) => applied[k]);
 
@@ -176,10 +189,15 @@ export default function Audit() {
       {events.length > 0 && (
         <table className="table table-audit">
           <thead>
-            <tr><th className="num">Seq</th><th>Time</th><th>Actor</th><th>Action</th><th>Object</th><th>Outcome</th><th>Details</th></tr>
+            <tr>
+              <SortTh sort={sort} k="seq" className="num" title={loadedHint}>Seq</SortTh><SortTh sort={sort} k="ts" title={loadedHint}>Time</SortTh>
+              <SortTh sort={sort} k="actor" title={loadedHint}>Actor</SortTh><SortTh sort={sort} k="action" title={loadedHint}>Action</SortTh>
+              <SortTh sort={sort} k="object" title={loadedHint}>Object</SortTh><SortTh sort={sort} k="outcome" title={loadedHint}>Outcome</SortTh>
+              <SortTh sort={sort} k="details" title={loadedHint}>Details</SortTh>
+            </tr>
           </thead>
           <tbody>
-            {events.map((ev) => (
+            {sort.sorted.map((ev) => (
               <tr key={ev.seq}>
                 <td className="num"><Mono title={`hash ${ev.hash}\nprev ${ev.prev_hash}`}>{ev.seq}</Mono></td>
                 <td className="nowrap"><Time value={ev.ts} /></td>

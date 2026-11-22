@@ -56,6 +56,11 @@ func prereqPackage(ctx context.Context, tx *sql.Tx, kb string, parent Package) (
 		if a.Arch != "" && b.Arch != "" && !strings.EqualFold(a.Arch, b.Arch) {
 			continue
 		}
+		if !buildsOverlap(a.MinBuild, a.MaxBuild, b.MinBuild, b.MaxBuild) {
+			// Made for other builds: on the parent's endpoints every target
+			// would be "not applicable", and the update would wait in vain.
+			continue
+		}
 		if a.MinBuild == b.MinBuild {
 			return id, nil // made for the same build: the one packaged with it
 		}
@@ -64,6 +69,12 @@ func prereqPackage(ctx context.Context, tx *sql.Tx, kb string, parent Package) (
 		}
 	}
 	return best, nil
+}
+
+// buildsOverlap: the build ranges [amin, amax] and [bmin, bmax] (0 = no
+// bound) share at least one build.
+func buildsOverlap(amin, amax, bmin, bmax int) bool {
+	return (bmax == 0 || amin <= bmax) && (amax == 0 || bmin <= amax)
 }
 
 // addPrereqDeployments creates the prerequisite deployments of parent (see
@@ -167,17 +178,21 @@ func (s *Store) activatePrereqs(ctx context.Context, tx *sql.Tx, parent Deployme
 		if err != nil {
 			return err
 		}
-		for _, a := range approvals {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO deployment_approvals(deployment_id,approver,reason,at) VALUES(?,?,?,?)`,
-				id, a.By, "approved with "+parent.DeploymentID+": "+a.Reason, a.At); err != nil {
-				return err
-			}
-		}
+		// activateDeployment refuses (ErrConflict) before it writes anything;
+		// only a prerequisite that starts gets the parent's approvals on
+		// record, so a cancelled one is never shown as approved.
 		if err := s.activateDeployment(ctx, tx, d, approvals); err != nil {
 			if !errors.Is(err, ErrConflict) {
 				return err
 			}
 			if err := s.endPrereq(tx, d, "cancelled", "system:scheduler", err.Error()); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, a := range approvals {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO deployment_approvals(deployment_id,approver,reason,at) VALUES(?,?,?,?)`,
+				id, a.By, "approved with "+parent.DeploymentID+": "+a.Reason, a.At); err != nil {
 				return err
 			}
 		}

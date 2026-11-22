@@ -1,0 +1,38 @@
+# Test fixture written from the public winget-pkgs manifest of this package (installer
+# types, scopes, switches, MinimumOSVersion, Dependencies, AppsAndFeaturesEntries);
+# not a recording: InstallerSha256 values are placeholders.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: Oracle.JavaRuntimeEnvironment
+PackageVersion: 8.0.5110.8
+InstallerType: exe
+Scope: machine
+InstallModes:
+- interactive
+- silent
+InstallerSwitches:
+  Silent: /s
+  SilentWithProgress: /s
+UpgradeBehavior: install
+ReleaseDate: 2026-10-20
+Installers:
+- Architecture: x86
+  InstallerUrl: https://javadl.oracle.com/webapps/download/GetFile/1.8.0_511-b08/4f8a2e1c9b7d4c0e8a6f3b2d1c0e9f8a/windows-i586/jre-8u511-windows-i586.exe
+  InstallerSha256: 272906D875438557DDE07A84DF029D37432544479496131B14CD93DBD011CC7F
+  ProductCode: '{26A24AE4-039D-4CA4-87B4-2F32180511F0}'
+  AppsAndFeaturesEntries:
+  - DisplayName: Java 8 Update 511
+    Publisher: Oracle Corporation
+    DisplayVersion: 8.0.5110.8
+    ProductCode: '{26A24AE4-039D-4CA4-87B4-2F32180511F0}'
+- Architecture: x64
+  InstallerUrl: https://javadl.oracle.com/webapps/download/GetFile/1.8.0_511-b08/4f8a2e1c9b7d4c0e8a6f3b2d1c0e9f8a/windows-i586/jre-8u511-windows-x64.exe
+  InstallerSha256: D02179F1D62D0E1CE785DFB70276C534D50F0734830F89F79C589BE7E0A641FE
+  ProductCode: '{26A24AE4-039D-4CA4-87B4-2F64180511F0}'
+  AppsAndFeaturesEntries:
+  - DisplayName: Java 8 Update 511 (64-bit)
+    Publisher: Oracle Corporation
+    DisplayVersion: 8.0.5110.8
+    ProductCode: '{26A24AE4-039D-4CA4-87B4-2F64180511F0}'
+ManifestType: installer
+ManifestVersion: 1.10.0

@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useMemo, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 
 /** A column's sort value: numbers sort numerically, strings naturally ("KB9" < "KB10"),
  *  ISO dates as strings. null/undefined/"" always sort last, whatever the direction. */
@@ -12,6 +12,15 @@ export type Sorter<T> = {
   /** Next state for a header click: ascending → descending → the server's order. */
   toggle: (key: string) => void;
 };
+
+/** Severities from most to least risky. */
+export const SEVERITIES = ["critical", "important", "moderate", "low"];
+
+/** Sorts severities by risk: ascending puts critical first; unknown ones last. */
+export function severityRank(s: string | undefined): number {
+  const i = SEVERITIES.indexOf((s ?? "").toLowerCase());
+  return i < 0 ? SEVERITIES.length : i;
+}
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
@@ -50,8 +59,8 @@ export function useSort<T>(rows: readonly T[] | undefined, keys: Record<string, 
 }
 
 /** A sortable column header: click or Enter/Space cycles ascending → descending → original order. */
-export function SortTh<T>({ sort, k, children, className, title }: {
-  sort: Sorter<T>; k: string; children: ReactNode; className?: string; title?: string;
+export function SortTh<T>({ sort, k, children, className, title, style }: {
+  sort: Sorter<T>; k: string; children: ReactNode; className?: string; title?: string; style?: CSSProperties;
 }) {
   const dir = sort.state?.key === k ? sort.state.dir : null;
   const onKey = (e: KeyboardEvent) => {
@@ -65,6 +74,7 @@ export function SortTh<T>({ sort, k, children, className, title }: {
       className={`sortable${dir ? ` sorted-${dir}` : ""}${className ? ` ${className}` : ""}`}
       aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none"}
       title={title ? `${title} · click to sort` : "Click to sort"}
+      style={style}
       tabIndex={0}
       onClick={() => sort.toggle(k)}
       onKeyDown={onKey}

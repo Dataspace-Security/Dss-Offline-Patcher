@@ -147,7 +147,6 @@ func (s *Server) TLSConfig() *tls.Config {
 	return cfg
 }
 
-
 func (s *Server) internalTLSConfig() *tls.Config {
 	pool := x509.NewCertPool()
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool}

@@ -1,20 +1,22 @@
 # Bank customer feedback — implementation plan (2026-11-20)
 
-> **Status (2026-11-22).** All code is on branch `feat/bank-feedback-phase1`, **uncommitted**. It passes `go test -race ./...`, `go vet` (Linux and Windows), the `CGO_ENABLED=0` build and the UI typecheck. The embedded console (`web/dist`) is rebuilt. It has been through three code reviews; every finding is fixed or explained.
+> **Status (2026-11-22, second pass).** Phases 1 and 2 are on `main` (commit `129f7ed`). A deep review of that commit and a check of every bullet in this plan against the code followed; the fixes and the missing pieces are on branch `fix/bank-feedback-review` (not committed yet). That tree passes `go test -race ./...`, `go vet` (Linux and Windows), the `CGO_ENABLED=0` build, the UI typecheck and `scripts/security-check.sh`; `web/dist` is rebuilt.
 >
 > | # | Item | State | What is left |
 > |---|---|---|---|
-> | A1 | E-mail / SMS alerts | **Done** | Bank sign-off with their relay and gateway (runbook 10) |
-> | A2 + B5 | Who pushed / approved, with comments | **Done** | — |
+> | A1 | E-mail / SMS alerts | **Done** (+ optional mail to the people who can approve) | Bank sign-off with their relay and gateway (runbook 10) |
+> | A2 + B5 | Who pushed / approved, with comments | **Done** (+ CSV/PDF content tests) | — |
 > | A3 | "Remote access" | **Open: waiting on the bank** | Not in this product. The bank must say what they used (Step 0) |
-> | A4 + B1 | Catalog layout overlap | **Done** | — |
-> | A5 | Sorting on report columns | **Done** | — |
-> | B4 | Patch history per endpoint | **Done** | — |
+> | A4 + B1 | Catalog layout overlap | **Done** (Kind also hidden while the panel is open) | Visual check at 1280/1440/1920 |
+> | A5 | Sorting | **Done**: Reports, accountability, history, and now Catalog, Deployments, Endpoints, Patch updates, Audit (loaded page) | — |
+> | B4 | Patch history per endpoint | **Done** (two queries instead of two per deployment) | — |
 > | B6 | Inventory filter dropdowns | **Done** | — |
-> | B7 | Overview "completed" after OS patch | **Done** | — |
-> | B3 | Cumulative update failures (causes 1–8) | **Code done** | Windows VM pass (runbook 11, cases 1–7) |
-> | B2 | Java / Notion / Postman / TeamViewer / OpenSSL / Node.js | **Code done** | VM pass (runbook 11, cases 8–16); bank decision on OpenSSL 3.x → 4.x vs LTS |
-> | — | UpgradeCode matching | **Deferred** (owner decision) | Needs agent 0.11.0, a new bundle generation and an agent gate |
+> | B7 | Overview "completed" after OS patch | **Done**: gauge shows the restart-pending share in blue, trend has a restart line, installs a finished deployment never confirmed are `unverified` (not "being patched") | — |
+> | B3 | Cumulative update failures (causes 1–8) | **Code done** (+ review fixes, e2e LCU + checkpoint test) | Windows VM pass (runbook 11, cases 1–7) |
+> | B2 | Java / Notion / Postman / TeamViewer / OpenSSL / Node.js | **Code done** (+ TeamViewer `/S`, winget fixtures for all six, dependency note shown on the request) | VM pass (runbook 11, cases 8–16); bank decision on OpenSSL 3.x → 4.x vs LTS |
+> | — | UpgradeCode matching | **Deferred** (owner decision) | Needs agent 0.11.0, a new bundle generation and an agent gate; the Node.js "same UpgradeCode" rule depends on it |
+>
+> **Review fixes (second pass).** A restart-first deferral is recognised by its exit code (a note about the Windows Update service no longer hides it); a prerequisite package must cover the parent's builds; only Windows' own "not applicable" (attempts > 0) releases a waiting update; the restart hold keeps a failed target's failure text; a prerequisite cancelled at activation gets no approvals; SMS gateway URLs must `urlquery` their values; a deployment cancelled before approval is not shown as "Approved"; Java name rules apply to Java names only.
 >
 > **Notes on Phase 1:**
 > - **B7.** Restart-pending is its own compliance column ("Restart pending", a subset of Outstanding), so audit figures stay strict. The Overview has an *OS patch status* card.

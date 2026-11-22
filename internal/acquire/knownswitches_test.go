@@ -1,6 +1,9 @@
 package acquire
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Discord's winget manifest has a plain exe without a silent switch: the
 // vetted list makes it a per-user EXE with --silent; other apps are untouched.
@@ -39,6 +42,22 @@ func TestKnownSwitches(t *testing.T) {
 	}
 	if in := ch.Installers[1]; in.Switches.Silent != "/system-level /silent" || in.Scope != "machine" {
 		t.Fatalf("chrome machine exe: %+v", in)
+	}
+
+	// B2: TeamViewer's NSIS setups (full and Host) are silent with /S and
+	// install machine-wide; the importable rule then accepts them.
+	for _, id := range []string{"TeamViewer.TeamViewer", "TeamViewer.TeamViewer.Host"} {
+		tv := &WingetManifest{ID: id, Installers: []WingetInstaller{
+			{Architecture: "x64", InstallerType: "exe", URL: "https://dl.teamviewer.com/x/TeamViewer_Setup_x64.exe", SHA256: strings.Repeat("a", 64)},
+		}}
+		applyKnownSwitches(tv)
+		in := tv.Installers[0]
+		if in.Switches.Silent != "/S" || in.Scope != "machine" {
+			t.Fatalf("%s: %+v", id, in)
+		}
+		if r := in.ExeUnsupportedReason(); r != "" {
+			t.Errorf("%s: not importable: %s", id, r)
+		}
 	}
 }
 
