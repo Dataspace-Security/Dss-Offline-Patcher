@@ -212,10 +212,12 @@ func (s *Server) notifyResponse(ctx context.Context) (notifySettingsResponse, er
 		out.Warnings = []string{}
 	}
 	if m := set.SMS; m != nil && m.HTTP != nil && m.HTTP.URL != "" {
-		if t, err := template.New("url").Funcs(smsFuncs).Parse(m.HTTP.URL); err == nil {
-			if err := checkSMSURLTemplate(t); err != nil {
-				out.Warnings = append(out.Warnings, "SMS gateway URL: "+err.Error()+"; SMS alerts fail until it is saved again")
-			}
+		t, err := template.New("url").Funcs(smsFuncs).Parse(m.HTTP.URL)
+		if err == nil {
+			err = checkSMSURLTemplate(t)
+		}
+		if err != nil {
+			out.Warnings = append(out.Warnings, "SMS gateway URL: "+err.Error()+"; SMS alerts fail until it is corrected and saved")
 		}
 	}
 	for _, k := range store.OperationalEvents {

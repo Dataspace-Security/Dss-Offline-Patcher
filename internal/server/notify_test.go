@@ -755,3 +755,57 @@ func TestSMSURLCheckedAtSend(t *testing.T) {
 		t.Fatalf("err %v, gateway called %v", err, hit)
 	}
 }
+
+// Review fix: the configured list gets one message, never twice; an
+// approver the relay refuses for good is recorded as refused and not
+// tried again; one refused for now (451) fails the attempt, and the retry
+// mails only that approver.
+func TestMailWithApproversRetries(t *testing.T) {
+	relay := smtptest.New(t, smtptest.Options{Reject: []string{"gone@elsewhere.example"}, TempReject: []string{"adam@bank.example"}})
+	s := newRolesServer(t, "", true)
+	m := &mailer{addr: relay.Addr, from: "pm@bank.example"}
+	var sent []string
+	approvers := []string{"anna@bank.example", "gone@elsewhere.example", "adam@bank.example", "ops@bank.example"}
+	err := s.mailWithApprovers(m, []string{"ops@bank.example"}, approvers, 7, "subj", "body", &sent)
+	if err == nil || !strings.Contains(err.Error(), "adam@bank.example") {
+		t.Fatalf("first attempt: %v", err)
+	}
+	if strings.Join(sent, ",") != "*,refused:gone@elsewhere.example,anna@bank.example" {
+		t.Fatalf("sent after the first attempt: %v", sent)
+	}
+	relay.AcceptAll()
+	if err := s.mailWithApprovers(m, []string{"ops@bank.example"}, approvers, 7, "subj", "body", &sent); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, msg := range relay.Messages() {
+		got = append(got, strings.Join(msg.To, "+"))
+	}
+	// ops once, anna once, adam on the retry; gone never; ops is not mailed as an approver.
+	if strings.Join(got, ",") != "ops@bank.example,anna@bank.example,adam@bank.example" {
+		t.Fatalf("messages: %v", got)
+	}
+	// Nothing left: a further call sends nothing.
+	if err := s.mailWithApprovers(m, []string{"ops@bank.example"}, approvers, 7, "subj", "body", &sent); err != nil || len(relay.Messages()) != 3 {
+		t.Fatalf("third call: %v, %d messages", err, len(relay.Messages()))
+	}
+}
+
+// Review fix: an SMS gateway URL from pmserver.json that does not parse, or
+// inserts a value unescaped, is named in the console's warnings.
+func TestSMSURLWarnings(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://sms.bank/send?to={{.To":            "SMS gateway URL",
+		"https://sms.bank/send?to={{.To}}":          "urlquery",
+		"https://sms.bank/send?to={{urlquery .To}}": "",
+	} {
+		s := newRolesServer(t, `"notify": {"sms": {"gateway": "http", "recipients": ["+911234567890"], "http": {"url": "`+url+`"}}},`, false)
+		w := do(s.Handler(), req{method: "GET", path: "/api/notifications/settings", token: "t-super"})
+		var got notifySettingsResponse
+		json.Unmarshal(w.Body.Bytes(), &got)
+		joined := strings.Join(got.Warnings, " | ")
+		if w.Code != 200 || (want == "") != (joined == "") || !strings.Contains(joined, want) {
+			t.Errorf("%s: %d warnings %q", url, w.Code, joined)
+		}
+	}
+}

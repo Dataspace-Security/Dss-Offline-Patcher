@@ -51,6 +51,8 @@ function secretValue(v: string | null | undefined): string | undefined {
 }
 
 const lines = (v: string[] | undefined) => (v ?? []).join("\n");
+/** Approver addresses the relay refused for good (AlertDelivery.sent "refused:<address>"). */
+const refusedOf = (d: AlertDelivery) => (d.sent ?? []).filter((x) => x.startsWith("refused:")).map((x) => x.slice("refused:".length));
 const parseLines = (s: string) => s.split(/[\n,;]/).map((x) => x.trim()).filter(Boolean);
 const headerText = (h: Record<string, string> | null | undefined) => Object.entries(h ?? {}).map(([k, v]) => `${k}: ${v}`).join("\n");
 function parseHeaders(s: string): Record<string, string> {
@@ -437,7 +439,12 @@ function DeliveryLog({ rows }: { rows: AlertDelivery[] | null }) {
             </td>
             <td>{r.attempts}</td>
             <td className="nowrap">{r.last_attempt_at ? <Time value={r.last_attempt_at} hideRel /> : <span className="muted">—</span>}</td>
-            <td className="detail-cell">{r.last_error ? <span className="text-red mono notify-error">{r.last_error}</span> : <span className="muted">—</span>}</td>
+            <td className="detail-cell">
+              {r.last_error ? <span className="text-red mono notify-error">{r.last_error}</span> : !refusedOf(r).length && <span className="muted">—</span>}
+              {refusedOf(r).length > 0 && (
+                <div className="text-amber small">Approver not reached (the relay refused the address): {refusedOf(r).join(", ")}</div>
+              )}
+            </td>
           </tr>
         ))}
       </tbody>

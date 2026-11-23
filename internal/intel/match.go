@@ -251,18 +251,65 @@ func (ix *Index) lookupSlow(it Item) (int, string) {
 		return -1, ""
 	}
 	if norm != "" {
-		if i := ix.sameAppByName(ix.sameArch(ix.byName[norm], it.Name)); i >= 0 {
+		if i := ix.nameMatch(ix.sameArch(ix.byName[norm], it.Name), it); i >= 0 {
 			return i, "name"
 		}
 	}
 	// A Java name keeps its line ("…kit21"); an index entry whose names carry
-	// no version ("Java SE Development Kit") is still the same app.
+	// no version ("Java SE Development Kit": winget's normalised names drop
+	// versions) is still the same app.
 	if alt := normalize(it.Name, false); alt != "" && alt != norm {
-		if i := ix.sameAppByName(ix.sameArch(ix.byName[alt], it.Name)); i >= 0 {
+		if i := ix.nameMatch(ix.sameArch(ix.byName[alt], it.Name), it); i >= 0 {
 			return i, "name"
 		}
 	}
 	return -1, ""
+}
+
+// nameMatch is sameAppByName, and for a Java name whose candidates are
+// several Java lines (Temurin 8/11/17/21 all normalise alike in winget's
+// index) the one candidate of the installed version's line: an installed
+// 21.0.5 is the 21 package, never 17 or 8.
+func (ix *Index) nameMatch(cands []int, it Item) int {
+	if i := ix.sameAppByName(cands); i >= 0 || len(cands) < 2 {
+		return i
+	}
+	if !javaNameRe.MatchString(strings.ToLower(parenRe.ReplaceAllString(it.Name, " "))) {
+		return -1
+	}
+	line := versionMajor(it.Version)
+	if line < 0 {
+		return -1
+	}
+	var same []int
+	for _, i := range cands {
+		if versionMajor(ix.Doc.Apps[i].Version) == line {
+			same = append(same, i)
+		}
+	}
+	if len(same) == 0 {
+		return -1
+	}
+	return ix.sameAppByName(same)
+}
+
+// versionMajor is the leading number of a version ("21.0.5.11" → 21,
+// "1.8.0_431" → 8, the Java 8 style), -1 when there is none.
+func versionMajor(v string) int {
+	f := strings.FieldsFunc(v, func(r rune) bool { return r < '0' || r > '9' })
+	if len(f) == 0 {
+		return -1
+	}
+	n, err := strconv.Atoi(f[0])
+	if err != nil {
+		return -1
+	}
+	if n == 1 && len(f) > 1 { // 1.8.0 = Java 8
+		if m, err := strconv.Atoi(f[1]); err == nil {
+			return m
+		}
+	}
+	return n
 }
 
 // archSegments: winget ids of per-architecture packages end in one

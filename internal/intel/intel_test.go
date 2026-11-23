@@ -337,3 +337,36 @@ func TestJavaLineAndVersionlessFallback(t *testing.T) {
 		t.Fatalf("Temurin 21 matched the Temurin 11 entry: %+v %+v", res.Apps, res.CurrentApps)
 	}
 }
+
+// Review fix: winget's index names drop versions, so every Temurin (or
+// Oracle JDK) line has the same normalised name; the installed version's
+// major picks the line.
+func TestJavaLineFromInstalledVersion(t *testing.T) {
+	ix := NewIndex(Doc{Apps: []App{
+		{ID: "EclipseAdoptium.Temurin.17.JDK", Name: "Temurin 17", Version: "17.0.13.11", Names: []string{"eclipsetemurinjdkwithhotspot"}},
+		{ID: "EclipseAdoptium.Temurin.21.JDK", Name: "Temurin 21", Version: "21.0.5.11", Names: []string{"eclipsetemurinjdkwithhotspot"}},
+		{ID: "Oracle.JavaRuntimeEnvironment", Name: "Java 8", Version: "8.0.4310.10", Names: []string{"java8"}},
+		{ID: "Acme.Tool.A", Name: "Acme", Version: "2.0", Names: []string{"acmetool"}},
+		{ID: "Acme.Tool.B", Name: "Acme", Version: "3.0", Names: []string{"acmetool"}},
+	}})
+	for _, c := range []struct {
+		name, version, want string
+	}{
+		{"Eclipse Temurin JDK with Hotspot 21.0.3+9 (x64)", "21.0.3.9", "EclipseAdoptium.Temurin.21.JDK"},
+		{"Eclipse Temurin JDK with Hotspot 17.0.10+7 (x64)", "17.0.10.7", "EclipseAdoptium.Temurin.17.JDK"},
+		{"Eclipse Temurin JDK with Hotspot 11.0.20+8 (x64)", "11.0.20.8", ""}, // no 11 in the index: no guess
+		{"Acme Tool", "2.5", ""}, // not Java: ambiguous stays unmatched
+	} {
+		res := ix.Match(Endpoint{OS: "windows", Inventory: []Item{{Kind: "product", ID: "{X}", Name: c.name, Version: c.version}}})
+		got := ""
+		for _, a := range append(res.Apps, res.CurrentApps...) {
+			got = a.AppID
+		}
+		if got != c.want {
+			t.Errorf("%s %s: matched %q, want %q", c.name, c.version, got, c.want)
+		}
+	}
+	if versionMajor("1.8.0_431") != 8 || versionMajor("21.0.5") != 21 || versionMajor("") != -1 {
+		t.Error("versionMajor")
+	}
+}

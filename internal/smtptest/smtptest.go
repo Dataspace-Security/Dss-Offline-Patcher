@@ -32,8 +32,17 @@ type Options struct {
 	User     string // accepted credentials
 	Pass     string
 	// Reject: recipient addresses refused at RCPT TO (550), like a relay
-	// that does not serve their domain.
-	Reject []string
+	// that does not serve their domain. TempReject: refused with 451 (try
+	// again later, e.g. greylisting) until AcceptAll is called.
+	Reject     []string
+	TempReject []string
+}
+
+// AcceptAll stops the temporary refusals (TempReject).
+func (s *Server) AcceptAll() {
+	s.mu.Lock()
+	s.opt.TempReject = nil
+	s.mu.Unlock()
 }
 
 // Message is one accepted mail.
@@ -210,6 +219,13 @@ func (s *Server) handle(c net.Conn) {
 			to := addrArg(arg, "TO:")
 			if slices.Contains(s.opt.Reject, to) {
 				say("550 5.1.1 recipient not served here")
+				continue
+			}
+			s.mu.Lock()
+			temp := slices.Contains(s.opt.TempReject, to)
+			s.mu.Unlock()
+			if temp {
+				say("451 4.7.1 greylisted, try again later")
 				continue
 			}
 			msg.To = append(msg.To, to)

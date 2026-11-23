@@ -471,6 +471,9 @@ export type NotifyTestResult = { ok: boolean; channel: NotifyChannel; recipients
 export type AlertDelivery = {
   alert_id: number; channel: NotifyChannel; status: "pending" | "delivered" | "skipped" | "failed"; attempts: number;
   last_error: string; last_attempt_at: string; next_attempt_at: string; delivered_at: string;
+  /** Recipients already done on channels that track them (SMS numbers; for e-mail to approvers "*" = the
+   *  configured list, an address = an approver reached, "refused:<address>" = refused by the relay). */
+  sent?: string[];
   kind?: string; severity?: NotifySeverity; message?: string; alert_created_at?: string;
 };
 

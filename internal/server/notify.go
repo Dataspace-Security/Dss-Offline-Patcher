@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"os"
 	"regexp"
@@ -360,6 +361,75 @@ func mergeAddrs(a, b []string) []string {
 	return out
 }
 
+// Markers in AlertDelivery.Sent for an e-mail alert that also goes to the
+// approvers: the configured recipients' message went out, and approver
+// addresses the relay refused for good (5xx).
+const (
+	sentMainMarker = "*"
+	sentRefused    = "refused:"
+)
+
+// mailWithApprovers sends a pending-approval alert to the configured
+// recipients (one message) and to the people who can approve it (a second
+// message). sent (persisted with the delivery) records what is done, so a
+// retry neither mails the configured list again nor an approver already
+// reached: an approver the relay refuses for good (5xx) is recorded as
+// refused and shown in the delivery log; a temporary refusal (4xx, or a
+// connection problem) fails this attempt, and the retry tries only them.
+func (s *Server) mailWithApprovers(m *mailer, to, approvers []string, alertID int64, subject, body string, sent *[]string) error {
+	var done []string
+	if sent != nil {
+		done = *sent
+	}
+	mark := func(v string) {
+		done = append(done, v)
+		if sent != nil {
+			*sent = done
+		}
+	}
+	if !slices.Contains(done, sentMainMarker) {
+		if err := m.send(to, subject, body); err != nil {
+			return err
+		}
+		mark(sentMainMarker)
+	}
+	var todo []string
+	for _, ap := range mergeAddrs(to, approvers)[len(to):] {
+		if !slices.ContainsFunc(done, func(d string) bool { return strings.EqualFold(d, ap) || strings.EqualFold(d, sentRefused+ap) }) {
+			todo = append(todo, ap)
+		}
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	refused, err := m.sendWith(nil, todo, subject, body)
+	var temporary []string
+	for _, r := range refused {
+		var te *textproto.Error
+		if errors.As(r.err, &te) && te.Code >= 500 {
+			mark(sentRefused + r.addr)
+			s.log.Warn("approver address refused by the relay; not tried again for this alert",
+				slog.String("address", r.addr), slog.String("err", r.err.Error()), slog.Int64("alert_id", alertID))
+			continue
+		}
+		temporary = append(temporary, fmt.Sprintf("%s (%v)", r.addr, r.err))
+	}
+	if err != nil && len(refused) < len(todo) {
+		return fmt.Errorf("mail to the approvers: %w", err) // nobody of todo reached (connection, DATA): retried
+	}
+	for _, ap := range todo {
+		if !slices.ContainsFunc(refused, func(r refusedRcpt) bool { return strings.EqualFold(r.addr, ap) }) {
+			if p, perr := mail.ParseAddress(ap); perr == nil {
+				mark(p.Address)
+			}
+		}
+	}
+	if len(temporary) > 0 {
+		return fmt.Errorf("approvers temporarily refused, retried later: %s", strings.Join(temporary, "; "))
+	}
+	return nil
+}
+
 func parseRFC3339(v string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, v)
 	return t
@@ -380,24 +450,18 @@ func (s *Server) sendChannel(ctx context.Context, set store.NotifySettings, ch s
 		if err != nil {
 			return err
 		}
-		rcpts := e.To
-		var extra []string // optional: one the relay refuses does not fail the alert
-		if to != "" {
-			rcpts = []string{to}
-		} else if e.NotifyApprovers && a.Kind == store.EventDeploymentAwaitingApproval && a.ObjectType == "deployment" {
-			approvers, err := s.store.DeploymentApproverEmails(ctx, a.ObjectID)
-			if err != nil {
-				return err
-			}
-			extra = mergeAddrs(rcpts, approvers)[len(rcpts):]
-		}
 		subject, body := alertMail(a, s.alertLink(set, a))
-		refused, err := m.sendWith(rcpts, extra, subject, body)
-		for _, r := range refused {
-			s.log.Warn("approver address refused by the relay; the alert went to the other recipients",
-				slog.String("address", r.addr), slog.String("err", r.err.Error()), slog.Int64("alert_id", a.ID))
+		if to != "" {
+			return m.send([]string{to}, subject, body)
 		}
-		return err
+		if !(e.NotifyApprovers && a.Kind == store.EventDeploymentAwaitingApproval && a.ObjectType == "deployment") {
+			return m.send(e.To, subject, body)
+		}
+		approvers, err := s.store.DeploymentApproverEmails(ctx, a.ObjectID)
+		if err != nil {
+			return err
+		}
+		return s.mailWithApprovers(m, e.To, approvers, a.ID, subject, body, sent)
 	case store.ChannelSMS:
 		return s.sendSMS(ctx, set, a, to, sent)
 	case store.ChannelWebhook:
