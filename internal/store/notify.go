@@ -471,14 +471,20 @@ func (s *Store) deploymentCompletedEvent(tx *sql.Tx, d Deployment, reason string
 
 // DeploymentApproverEmails: the e-mail addresses of the people who may
 // approve deployment id: enabled users whose role approves deployments,
-// except its creator (who cannot approve their own deployment).
+// except its creator (who cannot approve their own deployment). None once
+// the deployment no longer waits for approval.
 func (s *Store) DeploymentApproverEmails(ctx context.Context, deploymentID string) ([]string, error) {
-	var creator string
-	if err := s.db.QueryRowContext(ctx, `SELECT created_by FROM deployments WHERE deployment_id=?`, deploymentID).Scan(&creator); err != nil {
+	var creator, state string
+	if err := s.db.QueryRowContext(ctx, `SELECT created_by, state FROM deployments WHERE deployment_id=?`, deploymentID).Scan(&creator, &state); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("reading deployment %s: %w", deploymentID, err)
+	}
+	if state != "pending_approval" {
+		// Decided (approved, rejected, cancelled) meanwhile: a retried alert
+		// must not ask anyone to approve it.
+		return nil, nil
 	}
 	users, err := s.ListUsers(ctx)
 	if err != nil {

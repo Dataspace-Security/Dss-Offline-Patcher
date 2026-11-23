@@ -233,6 +233,13 @@ func TestDeploymentApproverEmails(t *testing.T) {
 	if none, err := s.DeploymentApproverEmails(ctx, "d-missing"); err != nil || len(none) != 0 {
 		t.Fatalf("missing deployment: %v %v", none, err)
 	}
+	// Decided meanwhile: nobody is asked to approve it any more.
+	if _, err := s.ApproveDeployment(ctx, "user:anna@bank.example", RoleUser, d.DeploymentID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.DeploymentApproverEmails(ctx, d.DeploymentID); err != nil || len(got) != 0 {
+		t.Fatalf("after approval: %v %v", got, err)
+	}
 }
 
 // B2: pmctl's note on a fetched package (winget dependencies) stays on the

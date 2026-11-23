@@ -205,6 +205,11 @@ func wants(set store.NotifySettings, ch string, a store.Alert) bool {
 	if a.Kind == "notify_failed" && a.ObjectID == ch {
 		return false
 	}
+	if a.Kind == store.EventDeploymentAwaitingApproval && a.ResolvedAt != "" {
+		// Approved, rejected or cancelled before it went out (a relay
+		// outage, a retry): nobody is told it still waits for approval.
+		return false
+	}
 	if store.IsOperationalEvent(a.Kind) {
 		on := false
 		for _, k := range set.Events {
@@ -313,7 +318,9 @@ func (r *deliveryRound) alert(ctx context.Context, a store.Alert) {
 			d.Status, d.LastError, d.NextAttemptAt, d.DeliveredAt = store.DeliveryDelivered, "", "", d.LastAttemptAt
 			r.worked[ch] = true
 		} else {
-			r.down[ch] = true
+			if !errors.Is(sendErr, errApproversPending) {
+				r.down[ch] = true // only approvers deferred: the relay works for the others
+			}
 			d.LastError = truncateRunes(sendErr.Error(), 1000)
 			if d.Attempts >= notifyMaxAttempts {
 				d.Status, d.NextAttemptAt = store.DeliveryFailed, ""
@@ -362,20 +369,32 @@ func mergeAddrs(a, b []string) []string {
 }
 
 // Markers in AlertDelivery.Sent for an e-mail alert that also goes to the
-// approvers: the configured recipients' message went out, and approver
-// addresses the relay refused for good (5xx).
+// approvers: the configured recipients' message went out; an approver
+// address the relay refused for good (5xx, or temporarily approverTempTries
+// times); one temporary refusal of an approver (counted).
 const (
 	sentMainMarker = "*"
 	sentRefused    = "refused:"
+	sentTemp       = "temp:"
 )
+
+// approverTempTries: attempts an approver the relay keeps refusing
+// temporarily (4xx: greylisting, mailbox full) gets before it is recorded as
+// not reached. Far below notifyMaxAttempts, so one approver never makes the
+// alert give up (and raise notify_failed) for everyone.
+var approverTempTries = 3
+
+// errApproversPending: only approvers wait for a retry (the relay deferred
+// them); the channel itself works and is not taken down for the round.
+var errApproversPending = errors.New("approvers temporarily refused, retried later")
 
 // mailWithApprovers sends a pending-approval alert to the configured
 // recipients (one message) and to the people who can approve it (a second
-// message). sent (persisted with the delivery) records what is done, so a
-// retry neither mails the configured list again nor an approver already
-// reached: an approver the relay refuses for good (5xx) is recorded as
-// refused and shown in the delivery log; a temporary refusal (4xx, or a
-// connection problem) fails this attempt, and the retry tries only them.
+// message, sent even when the first fails). sent (persisted with the
+// delivery) records what is done, so a retry neither mails the configured
+// list again nor an approver already reached. An approver the relay refuses
+// for good (5xx) is recorded as refused and shown in the delivery log; one
+// refused temporarily (4xx) is retried, up to approverTempTries times.
 func (s *Server) mailWithApprovers(m *mailer, to, approvers []string, alertID int64, subject, body string, sent *[]string) error {
 	var done []string
 	if sent != nil {
@@ -387,11 +406,18 @@ func (s *Server) mailWithApprovers(m *mailer, to, approvers []string, alertID in
 			*sent = done
 		}
 	}
+	var mainErr error
 	if !slices.Contains(done, sentMainMarker) {
-		if err := m.send(to, subject, body); err != nil {
-			return err
+		mainErr = m.send(to, subject, body)
+		if mainErr == nil {
+			mark(sentMainMarker)
 		}
-		mark(sentMainMarker)
+		var te *textproto.Error
+		if mainErr != nil && !errors.As(mainErr, &te) {
+			// The relay did not answer (connection, TLS): the approvers'
+			// message would wait for the same timeout. Both go on the retry.
+			return mainErr
+		}
 	}
 	var todo []string
 	for _, ap := range mergeAddrs(to, approvers)[len(to):] {
@@ -400,22 +426,27 @@ func (s *Server) mailWithApprovers(m *mailer, to, approvers []string, alertID in
 		}
 	}
 	if len(todo) == 0 {
-		return nil
+		return mainErr
 	}
 	refused, err := m.sendWith(nil, todo, subject, body)
+	if err != nil && len(refused) < len(todo) {
+		// Nobody of todo reached (connection, DATA): all retried.
+		return errors.Join(mainErr, fmt.Errorf("mail to the approvers: %w", err))
+	}
 	var temporary []string
 	for _, r := range refused {
 		var te *textproto.Error
-		if errors.As(r.err, &te) && te.Code >= 500 {
-			mark(sentRefused + r.addr)
-			s.log.Warn("approver address refused by the relay; not tried again for this alert",
-				slog.String("address", r.addr), slog.String("err", r.err.Error()), slog.Int64("alert_id", alertID))
-			continue
+		permanent := errors.As(r.err, &te) && te.Code >= 500
+		if !permanent {
+			mark(sentTemp + r.addr)
+			if tries := countFold(done, sentTemp+r.addr); tries < approverTempTries {
+				temporary = append(temporary, fmt.Sprintf("%s (%v)", r.addr, r.err))
+				continue
+			}
 		}
-		temporary = append(temporary, fmt.Sprintf("%s (%v)", r.addr, r.err))
-	}
-	if err != nil && len(refused) < len(todo) {
-		return fmt.Errorf("mail to the approvers: %w", err) // nobody of todo reached (connection, DATA): retried
+		mark(sentRefused + r.addr)
+		s.log.Warn("approver address refused by the relay; not tried again for this alert",
+			slog.String("address", r.addr), slog.String("err", r.err.Error()), slog.Bool("permanent", permanent), slog.Int64("alert_id", alertID))
 	}
 	for _, ap := range todo {
 		if !slices.ContainsFunc(refused, func(r refusedRcpt) bool { return strings.EqualFold(r.addr, ap) }) {
@@ -424,10 +455,23 @@ func (s *Server) mailWithApprovers(m *mailer, to, approvers []string, alertID in
 			}
 		}
 	}
+	if mainErr != nil {
+		return mainErr
+	}
 	if len(temporary) > 0 {
-		return fmt.Errorf("approvers temporarily refused, retried later: %s", strings.Join(temporary, "; "))
+		return fmt.Errorf("%w: %s", errApproversPending, strings.Join(temporary, "; "))
 	}
 	return nil
+}
+
+func countFold(list []string, v string) int {
+	n := 0
+	for _, x := range list {
+		if strings.EqualFold(x, v) {
+			n++
+		}
+	}
+	return n
 }
 
 func parseRFC3339(v string) time.Time {

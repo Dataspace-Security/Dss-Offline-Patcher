@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"net/mail"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -770,7 +772,10 @@ func TestMailWithApproversRetries(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "adam@bank.example") {
 		t.Fatalf("first attempt: %v", err)
 	}
-	if strings.Join(sent, ",") != "*,refused:gone@elsewhere.example,anna@bank.example" {
+	if !errors.Is(err, errApproversPending) {
+		t.Fatalf("only approvers wait, the channel is not down: %v", err)
+	}
+	if strings.Join(sent, ",") != "*,refused:gone@elsewhere.example,temp:adam@bank.example,anna@bank.example" {
 		t.Fatalf("sent after the first attempt: %v", sent)
 	}
 	relay.AcceptAll()
@@ -807,5 +812,60 @@ func TestSMSURLWarnings(t *testing.T) {
 		if w.Code != 200 || (want == "") != (joined == "") || !strings.Contains(joined, want) {
 			t.Errorf("%s: %d warnings %q", url, w.Code, joined)
 		}
+	}
+}
+
+// Review fix: an approver the relay keeps deferring is given up after
+// approverTempTries attempts (recorded as not reached), so the alert is
+// delivered instead of failing the channel; and a failure of the
+// configured list does not keep the approvers from their message.
+func TestApproverDeferralsAndMainFailure(t *testing.T) {
+	s := newRolesServer(t, "", true)
+	relay := smtptest.New(t, smtptest.Options{TempReject: []string{"full@bank.example"}})
+	m := &mailer{addr: relay.Addr, from: "pm@bank.example"}
+	var sent []string
+	for i := 1; i <= approverTempTries; i++ {
+		err := s.mailWithApprovers(m, []string{"ops@bank.example"}, []string{"full@bank.example"}, 9, "subj", "body", &sent)
+		if i < approverTempTries && !errors.Is(err, errApproversPending) || i == approverTempTries && err != nil {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	if !slices.Contains(sent, "refused:full@bank.example") || len(relay.Messages()) != 1 {
+		t.Fatalf("given up: %v, %d messages", sent, len(relay.Messages()))
+	}
+
+	relay2 := smtptest.New(t, smtptest.Options{Reject: []string{"ops@bank.example"}})
+	m2 := &mailer{addr: relay2.Addr, from: "pm@bank.example"}
+	var sent2 []string
+	err := s.mailWithApprovers(m2, []string{"ops@bank.example"}, []string{"anna@bank.example"}, 10, "subj", "body", &sent2)
+	if err == nil || !strings.Contains(err.Error(), "RCPT TO ops@bank.example") || errors.Is(err, errApproversPending) {
+		t.Fatalf("configured list refused: %v", err)
+	}
+	if msgs := relay2.Messages(); len(msgs) != 1 || msgs[0].To[0] != "anna@bank.example" || strings.Join(sent2, ",") != "anna@bank.example" {
+		t.Fatalf("approvers not mailed: %+v %v", msgs, sent2)
+	}
+	s.mailWithApprovers(m2, []string{"ops@bank.example"}, []string{"anna@bank.example"}, 10, "subj", "body", &sent2)
+	if len(relay2.Messages()) != 1 {
+		t.Fatal("the retry mailed the approver again")
+	}
+}
+
+// Review fix: when the relay does not answer, the approvers' message is not
+// tried in the same attempt (one timeout, not two); and an approval request
+// decided before it went out is sent on no channel.
+func TestApproverMailRelayDownAndDecided(t *testing.T) {
+	s := newRolesServer(t, "", true)
+	m := &mailer{addr: deadAddr(t), from: "pm@bank.example"}
+	var sent []string
+	err := s.mailWithApprovers(m, []string{"ops@bank.example"}, []string{"anna@bank.example"}, 11, "subj", "body", &sent)
+	if err == nil || len(sent) != 0 || strings.Contains(err.Error(), "approvers") {
+		t.Fatalf("relay down: %v %v", err, sent)
+	}
+	set := store.NotifySettings{Events: []string{store.EventDeploymentAwaitingApproval}, Email: &store.EmailChannel{Enabled: true, Addr: "x:25"}}
+	open := store.Alert{Kind: store.EventDeploymentAwaitingApproval, Severity: "info"}
+	decided := open
+	decided.ResolvedAt = "2026-11-23T10:00:00Z"
+	if !wants(set, store.ChannelEmail, open) || wants(set, store.ChannelEmail, decided) || wants(set, store.ChannelWebhook, decided) {
+		t.Error("a decided approval request must not be sent")
 	}
 }
