@@ -416,12 +416,20 @@ func (s *Store) ListPackages(ctx context.Context, state string) ([]Package, erro
 		}
 		out[i].ApprovalsRequired = s.Policy.required(out[i].Severity)
 	}
+	if err := fillReplacedBy(ctx, s.db, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 func (s *Store) GetPackage(ctx context.Context, id string) (Package, error) {
 	p, err := getPackage(ctx, s.db, id)
 	p.ApprovalsRequired = s.Policy.required(p.Severity)
+	if err == nil && p.State == "approved" {
+		one := []Package{p}
+		err = fillReplacedBy(ctx, s.db, one)
+		p = one[0]
+	}
 	return p, err
 }
 
@@ -580,39 +588,85 @@ func (s *Store) SetPackageState(ctx context.Context, actor, id, action, reason s
 	return out, err
 }
 
-// PurgePackage deletes a quarantined or rejected package's file to free disk
-// space, and marks the catalog entry "purged" (kept, not deleted, for
-// history and audit). Approved and revoked content is never eligible: once
-// published, the repository is immutable (docs/02-architecture.md) — a
-// package that should no longer be used is revoked, not purged, and keeps
-// its file so the hash in the audit chain stays verifiable.
-func (s *Store) PurgePackage(ctx context.Context, actor, id, reason string) (Package, error) {
+// PurgePackage deletes a package's file to free disk space and marks the
+// catalog entry "purged" (kept, not deleted, for history and audit). It
+// returns the package and the state it had.
+//
+// Quarantined and rejected packages (never published) always qualify. Since
+// DSSONE-18, so do published ones that are no longer used: an approved
+// package another approved package replaces (SupersededBy), or a revoked
+// one, provided no deployment waiting for approval, active or paused uses
+// it and no approved package lists it as a prerequisite. A current approved
+// package must be revoked first. The repository copy of a published package
+// is removed by the caller (ContentInUse says whether another package still
+// uses the same file); the received bundle stays as evidence, and the audit
+// event records the file's SHA-256, so the audit chain stays verifiable.
+// A purged package can no longer be deployed or rolled back; delivered
+// again, it is reviewed from scratch.
+func (s *Store) PurgePackage(ctx context.Context, actor, id, reason string) (Package, string, error) {
 	if err := requireReason(reason); err != nil {
-		return Package{}, err
+		return Package{}, "", err
 	}
 	var out Package
+	var from string
 	err := s.txChanged(ctx, func(tx *sql.Tx) error {
 		p, err := getPackage(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if p.State != "quarantined" && p.State != "rejected" {
-			return Errf(ErrConflict, "package is %s; only quarantined or rejected packages can be purged (approved content is kept for audit)", p.State)
+		details := map[string]any{"from": p.State, "reason": reason, "sha256": p.SHA256, "file_name": p.FileName}
+		switch p.State {
+		case "quarantined", "rejected":
+		case "approved", "revoked":
+			approved, err := approvedPackages(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if pre := prerequisiteOf(approved, p.KB); pre != "" {
+				return Errf(ErrConflict, "package is a prerequisite of approved package %s; it is still needed", pre)
+			}
+			if p.State == "approved" {
+				by := replacements(approved)[p.PackageID]
+				if by == "" {
+					return Errf(ErrConflict, "package is approved and still the current version; revoke it first, or delete it once a newer approved package replaces it")
+				}
+				details["replaced_by"] = by
+			}
+			var dep string
+			err = tx.QueryRowContext(ctx, `SELECT deployment_id FROM deployments WHERE package_id=? AND state IN ('pending_approval','active','paused') LIMIT 1`, id).Scan(&dep)
+			if err == nil {
+				return Errf(ErrConflict, "deployment %s of this package is still waiting for approval, active or paused; cancel it or let it finish first", dep)
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		default:
+			return Errf(ErrConflict, "package is %s; only quarantined, rejected, revoked or replaced (old) approved packages can be deleted", p.State)
 		}
 		now := s.now()
 		if _, err := tx.Exec(`UPDATE packages SET state='purged', state_reason=?, state_by=?, state_at=? WHERE package_id=?`, reason, actor, now, id); err != nil {
 			return err
 		}
-		if err := s.audit(tx, Ev{Actor: actor, Action: "package.purged", ObjectType: "package", ObjectID: id, PackageID: id,
-			Details: map[string]any{"from": p.State, "reason": reason, "sha256": p.SHA256, "file_name": p.FileName}}); err != nil {
+		if err := s.audit(tx, Ev{Actor: actor, Action: "package.purged", ObjectType: "package", ObjectID: id, PackageID: id, Details: details}); err != nil {
 			return err
 		}
+		from = p.State
 		p.State, p.StateReason, p.StateBy, p.StateAt = "purged", reason, actor, now
 		out = p
+		// Two packages of one bundle may share a payload file, and with it
+		// the quarantine path: the file stays while another package that is
+		// not purged still uses it (its approval copies from there).
+		var shared int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM packages WHERE quarantine_path=? AND package_id != ? AND state != 'purged'`,
+			p.QuarantinePath, id).Scan(&shared); err != nil {
+			return err
+		}
+		if shared > 0 {
+			out.QuarantinePath = ""
+		}
 		return nil
 	})
 	if err != nil {
-		return Package{}, err
+		return Package{}, "", err
 	}
 	if out.QuarantinePath != "" {
 		// The state change above already committed; once "purged" the state
@@ -620,10 +674,19 @@ func (s *Store) PurgePackage(ctx context.Context, actor, id, reason string) (Pac
 		// retried through this function again — the caller decides what to
 		// tell the operator (the file simply outlives the catalog entry).
 		if rmErr := os.Remove(out.QuarantinePath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return out, fmt.Errorf("catalog entry purged, but removing its file failed: %w", rmErr)
+			return out, from, fmt.Errorf("catalog entry purged, but removing its file failed: %w", rmErr)
 		}
 	}
-	return out, nil
+	return out, from, nil
+}
+
+// ContentInUse reports whether a package other than except still uses the
+// file with this SHA-256 (two packages may share one payload file): its
+// repository copy must then stay.
+func (s *Store) ContentInUse(ctx context.Context, sha, except string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM packages WHERE sha256=? AND package_id != ? AND state IN ('quarantined','approved','revoked')`, sha, except).Scan(&n)
+	return n > 0, err
 }
 
 func approvedBy(p Package, actor string) bool {

@@ -688,10 +688,13 @@ func (s *Server) packageAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, v)
 }
 
-// purgePackage deletes a quarantined/rejected catalog entry's file to free
-// disk space. Approved and revoked (ever-published) content is refused: the
-// repository stays immutable (docs/02-architecture.md). Agent versions are
-// the vendor's, like every other lifecycle action on them.
+// purgePackage deletes a package's file to free disk space: quarantined or
+// rejected ones, and published ones no longer used (an approved package a
+// newer approved package replaces, or a revoked one; DSSONE-18). The store
+// refuses current approved packages and anything an open deployment uses.
+// For a published package the repository copy is removed too, unless another
+// package shares the file. Agent versions are the vendor's, like every
+// other lifecycle action on them.
 func (s *Server) purgePackage(w http.ResponseWriter, r *http.Request) {
 	var body reasonBody
 	if !decode(w, r, &body) {
@@ -700,19 +703,31 @@ func (s *Server) purgePackage(w http.ResponseWriter, r *http.Request) {
 	if !s.agentAllowed(w, r, r.PathValue("id"), superAdminOnly, agentVendorOnly, store.RoleSuperAdmin) {
 		return
 	}
-	v, err := s.store.PurgePackage(r.Context(), actor(r), r.PathValue("id"), body.Reason)
+	v, from, err := s.store.PurgePackage(r.Context(), actor(r), r.PathValue("id"), body.Reason)
 	if err != nil {
-		if v.PackageID != "" {
-			// The catalog state already committed to "purged"; only freeing
-			// the disk space failed. Say so, but don't report the request as
-			// failed — the client needs to see the real (purged) state, and
-			// a retry through this same state guard can never succeed.
-			s.log.Warn("purge: file removal failed after the state change committed", "package_id", v.PackageID, "err", err)
-			writeJSON(w, 200, v)
+		if v.PackageID == "" {
+			s.fail(w, err)
 			return
 		}
-		s.fail(w, err)
-		return
+		// The catalog state already committed to "purged"; only freeing the
+		// quarantine copy failed. Say so, but don't report the request as
+		// failed — the client needs to see the real (purged) state, and a
+		// retry through this same state guard can never succeed. The
+		// repository copy below is still removed.
+		s.log.Warn("purge: file removal failed after the state change committed", "package_id", v.PackageID, "err", err)
+	}
+	if from == "approved" || from == "revoked" {
+		inUse, err := s.store.ContentInUse(r.Context(), v.SHA256, v.PackageID)
+		switch {
+		case err != nil:
+			s.log.Warn("purge: could not check whether the repository file is shared; kept", "package_id", v.PackageID, "err", err)
+		case inUse:
+			s.log.Info("purge: repository file kept, another package uses it", "package_id", v.PackageID, "sha256", v.SHA256)
+		default:
+			if err := s.repo.Remove(v.SHA256); err != nil {
+				s.log.Warn("purge: repository file removal failed after the state change committed", "package_id", v.PackageID, "err", err)
+			}
+		}
 	}
 	writeJSON(w, 200, v)
 }

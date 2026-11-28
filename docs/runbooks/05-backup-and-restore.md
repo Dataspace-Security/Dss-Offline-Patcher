@@ -93,14 +93,17 @@ Commands below use the installer layout (config `/etc/offpatch/pmserver.json`, u
 |---|---|
 | `offpatch-backup.timer` | Daily at 02:30 (random delay up to 15 min, catches up after downtime). |
 | `offpatch-backup.service` | Runs `/opt/offpatch/bin/offpatch-backup` as `offpatch`: checks free space, then `pmserver backup -config /etc/offpatch/pmserver.json -recipients /etc/offpatch/backup-recipients.txt -dir <backup-dir>/<UTC timestamp>` and `pmserver verify-backup -config … -dir …` (signature and encrypted parts; the server has no identity to decrypt). An incomplete or unverified backup is deleted and the run fails. |
-| Retention | Keeps the newest **14** verified scheduled backups (`--backup-keep N`), deletes older ones. |
+| Retention | Keeps the newest **14** verified scheduled backups (`--backup-keep N`), deletes older ones. When the backup disk is too full for a new backup, it first deletes the oldest scheduled backups, always keeping the newest one, until there is room. Earlier versions failed instead and then never pruned again (DSSONE-12). |
 | `offpatch-backup-failed.service` | `OnFailure=`: logs `offpatch-backup.service FAILED` at `daemon.err` (syslog / journal, tag `offpatch-backup`) and writes `<backup-dir>/last-failure`. |
 | `<backup-dir>/last-success` | Time and path of the last verified backup. `install-ubuntu.sh --status` shows it. |
 | `<backup-dir>/pre-upgrade-*` | Taken by the installer before every server upgrade (newest 3 kept; `--skip-backup` skips it). |
 
 Default `<backup-dir>` is `/var/lib/offpatch-backup` (`--backup-dir`, mode 0700, owner `offpatch`).
-Each backup is a **full copy** of the repository, so size the disk for about 15 times `data_dir`, or
-lower `--backup-keep`. The installer warns when the backup directory is on the same filesystem as
+Each backup is a **full copy** of the repository, quarantine, received bundles and agent downloads, so size the disk for about
+`--backup-keep` + 1 times `data_dir` (15 times with the default), or lower `--backup-keep` (re-run the installer with
+`--backup-keep 3`, for example). Deleting old patches (Catalog → Delete…) shrinks every later backup.
+Deleting old scheduled backups by hand is safe: the server never reads them. Keep at least the newest verified one (and its off-host
+copy); it is the only restore point. The installer warns when the backup directory is on the same filesystem as
 the data. Either way, **copy each backup off the machine** (it is encrypted; a disk failure would
 otherwise lose both).
 

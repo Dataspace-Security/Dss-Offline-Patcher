@@ -499,14 +499,14 @@ func TestPurgePackage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", ""); !errors.Is(err, ErrInvalid) {
+	if _, _, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("empty reason: %v", err)
 	}
-	out, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", "outdated, re-downloading the current version")
+	out, from, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", "outdated, re-downloading the current version")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != "purged" {
+	if out.State != "purged" || from != "quarantined" {
 		t.Fatalf("state: %s", out.State)
 	}
 	if _, err := os.Stat(p.QuarantinePath); !errors.Is(err, os.ErrNotExist) {
@@ -517,24 +517,24 @@ func TestPurgePackage(t *testing.T) {
 		t.Errorf("audit: %q", ev)
 	}
 	// A second purge (already purged, file already gone) is a clean no-op on the file.
-	if out, err = s.PurgePackage(ctx, "user:alice", "Acme-3.0", "again"); err == nil {
+	if out, _, err = s.PurgePackage(ctx, "user:alice", "Acme-3.0", "again"); err == nil {
 		t.Fatalf("already purged must be refused: %+v", out)
 	}
 
-	// Approved content can never be purged directly, even once revoked:
-	// the repository stays immutable once something is published.
+	// A current approved package is refused (revoke it first, or wait for a
+	// newer one); a revoked one may be deleted (DSSONE-18).
 	ingest(t, s, 2, intakePkg("b"))
 	if _, err := s.SetPackageState(ctx, "user:alice", "Acme-3.0", "approve", "ok", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", "free space"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("approved must be refused: %v", err)
+	if _, _, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", "free space"); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "current version") {
+		t.Fatalf("current approved must be refused: %v", err)
 	}
 	if _, err := s.SetPackageState(ctx, "user:alice", "Acme-3.0", "revoke", "bad build", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", "free space"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("revoked must also be refused: %v", err)
+	if out, from, err := s.PurgePackage(ctx, "user:alice", "Acme-3.0", "free space"); err != nil || out.State != "purged" || from != "revoked" {
+		t.Fatalf("revoked: %v %s %s", err, out.State, from)
 	}
 
 	// Purged (never-published) content, re-delivered, reviews from scratch —
@@ -544,7 +544,7 @@ func TestPurgePackage(t *testing.T) {
 	if _, err := s.SetPackageState(ctx, "user:bob", "Acme-3.0", "reject", "wrong build", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PurgePackage(ctx, "user:bob", "Acme-3.0", "free space"); err != nil {
+	if _, _, err := s.PurgePackage(ctx, "user:bob", "Acme-3.0", "free space"); err != nil {
 		t.Fatal(err)
 	}
 	ingest(t, s, 4, intakePkg("c"))

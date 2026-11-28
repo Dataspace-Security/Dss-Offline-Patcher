@@ -1807,11 +1807,24 @@ install_backup() {
 # timestamped directory, then keeps the newest @KEEP@.
 set -eu
 DIR=@BACKUP_DIR@
+KEEP=@KEEP@
 dest="$DIR/$(date -u +%Y%m%dT%H%M%SZ)"
+backups() { find -P "$DIR" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*T*Z' | sort; }
 need=$(du -sk --exclude=inbox @SRV_DATA@ 2>/dev/null | awk '{print $1}')
-avail=$(df -Pk "$DIR" | awk 'NR==2 {print $4}')
-if [ -n "$need" ] && [ -n "$avail" ] && [ "$avail" -lt "$need" ]; then
-  echo "offpatch-backup: not enough space in $DIR (need ~${need} KiB, ${avail} KiB free)" >&2
+avail() { df -Pk "$DIR" | awk 'NR==2 {print $4}'; }
+# short: true when df reports less free space than the data needs (false
+# when either number is unknown: the backup is tried, as before).
+short() { a=$(avail); [ -n "$need" ] && [ -n "$a" ] && [ "$a" -lt "$need" ]; }
+# Short of space: delete the oldest scheduled backups first, never the
+# newest one (it is the only restore point until the new backup verifies).
+# Without this a full disk made every run fail before pruning, so old
+# backups were never cleaned up again.
+while short && [ "$(backups | wc -l)" -gt 1 ]; do
+  old=$(backups | head -n 1)
+  rm -rf -- "$old" && echo "offpatch-backup: pruned $old to make room"
+done
+if short; then
+  echo "offpatch-backup: not enough space in $DIR (need ~${need} KiB, $(avail) KiB free) even after pruning old backups" >&2
   exit 1
 fi
 if ! @PREFIX@/bin/pmserver backup -config @CONFIG@ -recipients @RECIPIENTS@ -dir "$dest" || ! @PREFIX@/bin/pmserver verify-backup -config @CONFIG@ -dir "$dest"; then
@@ -1820,7 +1833,7 @@ if ! @PREFIX@/bin/pmserver backup -config @CONFIG@ -recipients @RECIPIENTS@ -dir
   exit 1
 fi
 printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$dest" > "$DIR/last-success"
-find -P "$DIR" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*T*Z' | sort -r | tail -n +$((@KEEP@ + 1)) | while IFS= read -r old; do
+backups | sort -r | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
   rm -rf -- "$old" && echo "offpatch-backup: pruned $old"
 done
 EOF

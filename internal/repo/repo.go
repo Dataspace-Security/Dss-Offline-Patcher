@@ -82,6 +82,24 @@ func (r *Repo) Publish(src, sha string, size int64) error {
 	return syncDir(filepath.Dir(dst))
 }
 
+// Remove deletes the stored object for sha (an old or revoked package
+// deleted to free disk space, DSSONE-18). Objects are otherwise never
+// changed. A missing object is not an error. The caller checks that no
+// other package still uses the same file.
+func (r *Repo) Remove(sha string) error {
+	p, err := r.Path(sha)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		os.Chmod(p, 0o640) // read-only files cannot be deleted on Windows
+	}
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return syncDir(filepath.Dir(p))
+}
+
 // syncDir fsyncs a directory so a rename into it survives a crash. Windows
 // cannot sync directory handles (NTFS journals metadata), so it is a no-op there.
 func syncDir(dir string) error {

@@ -268,9 +268,11 @@ function PackagePanel({ id, onClose, onChanged }: { id: string; onClose: () => v
                 <button className="btn btn-danger" onClick={() => setAction("reject")}>Reject…</button>
               </>
             )}
-            {(p.state === "quarantined" || p.state === "rejected") && canApprove && (
+            {(p.state === "quarantined" || p.state === "rejected" || p.state === "revoked" || (p.state === "approved" && !!p.superseded_by)) && canApprove && (
               <button className="btn btn-danger-ghost" onClick={() => setAction("purge")}
-                      title={p.state === "quarantined" ? "Not wanted: delete the downloaded file to free disk space" : "Delete the downloaded file to free disk space"}>
+                      title={p.state === "quarantined" ? "Not wanted: delete the downloaded file to free disk space"
+                        : p.state === "approved" ? `Old patch: ${p.superseded_by} replaces it. Delete its file to free disk space`
+                        : "Delete the file to free disk space"}>
                 Delete…
               </button>
             )}
@@ -423,7 +425,14 @@ function PackagePanel({ id, onClose, onChanged }: { id: string; onClose: () => v
                 {action === "revoke" && "Stops new assignments. Active deployments of this package are cancelled automatically."}
                 {action === "purge" && (
                   <>
-                    Deletes the downloaded file to free disk space. The catalog entry is kept (marked Purged) for history and audit — to get this package again, re-acquire it; it goes through approval again.
+                    Deletes the package's file to free disk space. The catalog entry is kept (marked Purged) for history and audit — to get this package again, re-acquire it; it goes through approval again.
+                    {(p.state === "approved" || p.state === "revoked") && (
+                      <div style={{ marginTop: "0.5em" }}>
+                        {p.state === "approved" && <>This is an old patch: <Mono>{p.superseded_by}</Mono> replaces it. </>}
+                        Its copy in the repository is removed too. It can no longer be deployed or rolled back from here;
+                        machines that already have it keep it. Refused while a deployment of it is waiting, running or paused.
+                      </div>
+                    )}
                     {need && need.needed > 0 && (
                       <div className="banner banner-warn" style={{ marginTop: "0.5em" }}>
                         <b>{need.needed}</b> endpoint{need.needed === 1 ? "" : "s"} currently need{need.needed === 1 ? "s" : ""} this package. Purging it removes it from every "needed" count and report — it will look like nothing is missing until it's re-acquired.
