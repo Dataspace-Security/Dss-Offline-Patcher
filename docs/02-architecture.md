@@ -25,12 +25,15 @@
 
 ```
 <data_dir>/inbox/        transfer adapter writes here (*.pmb, *.receipt.json, *.trust.json; *.part while in flight)
-<data_dir>/received/     evidence copy of every bundle file as received (by sha256), plus receipts/ and trust/
-<data_dir>/quarantine/   extracted bundle contents — NEVER served
+<data_dir>/received/     evidence copy of every bundle file as received (by sha256), plus receipts/ and trust/.
+                         A bundle file is removed (audited bundle.evidence_removed) once every package it
+                         brought is deleted or rejected; its checks, manifest and SHA-256 stay in the database.
+<data_dir>/quarantine/   extracted bundle contents — NEVER served. A package's file here is removed once it is
+                         published to the repository (unless a package waiting for approval shares it).
 <data_dir>/repository/   approved content, addressed by sha256, read-only files — the only thing served.
                          Objects never change; one is removed only when an old (replaced) or revoked package is
                          deleted (POST /api/packages/{id}/purge), and not while another package uses the file.
-                         The audit event keeps its SHA-256 and the received bundle stays as evidence.
+                         The audit event keeps its SHA-256. So each patch is stored once on disk (plus backups).
 <data_dir>/agent-dist/   agent binaries/packages staged for download from the console
 <data_dir>/pm.db         SQLite: catalog, endpoints, deployments, results, exceptions, audit
 <data_dir>/audit-signing.key|.pub   signs audit export checkpoints (when audit_export_dir is set)

@@ -121,9 +121,18 @@ Nothing is deployable when it arrives. The pipeline is:
    → extracted to <data_dir>/quarantine/…         (never served to endpoints)
    → checks run (see §8, "bundle rejected")
    → bundle "validated" → each new package is "quarantined" in the Catalog
-   → a bank user approves → content is copied to <data_dir>/repository/ (read-only, by SHA-256)
+   → a bank user approves → content is copied to <data_dir>/repository/ (read-only, by SHA-256);
+     the quarantine copy is then removed (the repository copy is verified against the signed hash)
    → package "approved" → only now can a deployment be created
 ```
+
+**Deleting old patches frees their space** (Catalog → package → **Delete…**, role `user`): the
+repository copy goes, and the received bundle goes once every package it brought is deleted or
+rejected (audited `bundle.evidence_removed`; its checks, signed manifest and SHA-256 stay in the
+database). Delete is allowed for quarantined, rejected and revoked packages and for approved ones a
+newer approved package replaces; the current approved version must be revoked first. Backups made
+before the delete still hold the file until they rotate out (runbook 05). The **Server** page shows
+how much space the repository, quarantine and received bundles use.
 
 Package states: `quarantined` → `approved` → `revoked`, or `quarantined` → `rejected`. `rejected` and
 `revoked` are final. There is no way to put a package back into quarantine. To re-release fixed

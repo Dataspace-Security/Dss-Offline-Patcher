@@ -11,7 +11,7 @@ type Sys = {
   trust: { root_key_configured: boolean; trust_document_sequence: string; bundle_keys: { key_id: string; sources: string[] | null; status: string }[] };
   intake: { interval: string; inbox: string; bundles_waiting: number; last_bundle_received_at: string; max_bundles_per_hour: number;
     max_bytes_per_hour: number; content_scanner: boolean; max_bundle_bytes: number };
-  storage: { data_dir: string; database_bytes: number; repository_objects: number; repository_bytes: number };
+  storage: { data_dir: string; database_bytes: number; repository_objects: number; repository_bytes: number; quarantine_bytes?: number; received_bytes?: number };
   audit: { chain_ok: boolean; events: number; export_dir: string; exported_to_seq: string; checkpoint_interval: string; retention: string };
   agents: { checkin_interval_seconds: number; offline_after: string; stale_inventory_after: string; download_rate_kbps: number };
   open_alerts: number;
@@ -114,7 +114,10 @@ export default function ServerPage() {
                 ["Data directory", <Mono>{s.storage.data_dir}</Mono>],
                 ["Database", fmtBytes(s.storage.database_bytes)],
                 ["Repository", `${s.storage.repository_objects} approved files · ${fmtBytes(s.storage.repository_bytes)}`],
+                ["Quarantine", `${fmtBytes(s.storage.quarantine_bytes ?? 0)} (packages waiting for approval or rejected)`],
+                ["Received bundles", `${fmtBytes(s.storage.received_bytes ?? 0)} (original bundles kept as evidence)`],
               ]} />
+              <p className="muted">Backups are stored separately and are not counted here.</p>
             </section>
             <section className="card">
               <h2>Audit &amp; agents</h2>

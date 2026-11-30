@@ -79,6 +79,8 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		lastBundle = bs[0].ReceivedAt
 	}
 	repoFiles, repoBytes := dirStats(filepath.Join(c.DataDir, "repository"))
+	_, quarantineBytes := dirStats(filepath.Join(c.DataDir, "quarantine"))
+	_, receivedBytes := dirStats(filepath.Join(c.DataDir, "received"))
 	var dbBytes int64
 	for _, f := range []string{"pm.db", "pm.db-wal"} {
 		if fi, err := os.Stat(filepath.Join(c.DataDir, f)); err == nil {
@@ -114,6 +116,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		},
 		"storage": map[string]any{
 			"data_dir": c.DataDir, "database_bytes": dbBytes, "repository_objects": repoFiles, "repository_bytes": repoBytes,
+			"quarantine_bytes": quarantineBytes, "received_bytes": receivedBytes,
 		},
 		"audit": map[string]any{
 			"chain_ok": chain.OK, "events": chain.Count, "export_dir": c.AuditExportDir, "exported_to_seq": exported,

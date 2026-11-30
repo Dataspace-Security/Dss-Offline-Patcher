@@ -42,6 +42,8 @@ type Server struct {
 	pub   *publicCert // public_tls; nil when not configured
 	// publicConns: raw connections that were served the public certificate.
 	publicConns sync.Map
+	// storageMu: one FreeStorage run at a time (startup, approvals, deletes).
+	storageMu sync.Mutex
 
 	// Set by TLSConfig before serving: whether the CA is sent in the chain
 	// (needed to pin it) and the names/IPs the server certificate covers.
@@ -685,6 +687,10 @@ func (s *Server) packageAction(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if v.State == "approved" {
+		// Published: the repository copy makes the quarantine copy redundant.
+		s.FreeStorage(context.WithoutCancel(r.Context()), actor(r))
+	}
 	writeJSON(w, 200, v)
 }
 
@@ -729,6 +735,8 @@ func (s *Server) purgePackage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// The received bundle goes once nothing it brought is still in use.
+	s.FreeStorage(context.WithoutCancel(r.Context()), actor(r))
 	writeJSON(w, 200, v)
 }
 

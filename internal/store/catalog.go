@@ -599,8 +599,9 @@ func (s *Store) SetPackageState(ctx context.Context, actor, id, action, reason s
 // it and no approved package lists it as a prerequisite. A current approved
 // package must be revoked first. The repository copy of a published package
 // is removed by the caller (ContentInUse says whether another package still
-// uses the same file); the received bundle stays as evidence, and the audit
-// event records the file's SHA-256, so the audit chain stays verifiable.
+// uses the same file), and so is the received bundle once every package it
+// brought is deleted or rejected (Server.FreeStorage, SpentBundles). The
+// audit event records the file's SHA-256, so the audit chain stays verifiable.
 // A purged package can no longer be deployed or rolled back; delivered
 // again, it is reviewed from scratch.
 func (s *Store) PurgePackage(ctx context.Context, actor, id, reason string) (Package, string, error) {

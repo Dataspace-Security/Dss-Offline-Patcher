@@ -168,6 +168,9 @@ func run(cfgPath string, log *slog.Logger) error {
 		wg.Wait()
 		log.Info("pmserver stopped")
 	}()
+	// Copies that hold nothing in use, including space held before this
+	// release (DSSONE-18).
+	background(func() { h.FreeStorage(ctx, "system:startup") })
 	background(func() { in.Run(ctx) })
 	background(func() { h.RunAlerts(ctx, cfg.AlertSweepEvery.Duration) })
 	if cfg.AuditExportDir != "" {
