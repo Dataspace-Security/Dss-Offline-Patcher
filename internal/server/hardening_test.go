@@ -239,3 +239,23 @@ func TestStaticTokensRemoved(t *testing.T) {
 	}
 
 }
+
+// A server certificate issued while the server's clock was ahead (a bank
+// server set to local time with the zone left at UTC) is refused by every
+// endpoint with a correct clock: a critical alert says so and what to do.
+func TestServerCertNotYetValidAlert(t *testing.T) {
+	s := newTestServer(t)
+	ctx := context.Background()
+	now := time.Now()
+	s.cfg.TLSCert = filepath.Join(t.TempDir(), "server.pem")
+	// Valid from 5 h 30 min from now (writeCert sets NotBefore = notAfter - 365 d).
+	writeCert(t, s.cfg.TLSCert, now.Add(5*time.Hour+30*time.Minute+365*24*time.Hour))
+	if err := s.checkServerCert(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	as, _ := s.store.ListAlerts(ctx, true)
+	if len(as) != 1 || as[0].Kind != "server_cert_not_yet_valid" || as[0].Severity != "critical" ||
+		!strings.Contains(as[0].Message, "5 h 30 min from now") || !strings.Contains(as[0].Message, "reissue-server-cert") {
+		t.Fatalf("alert: %+v", as)
+	}
+}

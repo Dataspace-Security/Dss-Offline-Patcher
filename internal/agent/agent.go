@@ -372,7 +372,7 @@ func Enroll(serverURL, token, caFile, dir string, pubKeys []string, rootPEM stri
 	body, _ := json.Marshal(req)
 	resp, err := hc.Post(serverURL+"/api/agent/enroll", "application/json", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, explainCertTime(err, time.Now())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
@@ -538,7 +538,7 @@ func (a *Agent) do(ctx context.Context, method, path string, in, out any) error 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.hc.Do(req)
 	if err != nil {
-		return err
+		return explainCertTime(err, time.Now())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

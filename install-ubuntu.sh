@@ -2053,6 +2053,29 @@ if [ $IS_SERVER = 1 ]; then
       ok "keeping the existing server certificate (it names $SERVER_NAME; to change names: sudo -u $SVC_USER $PREFIX/bin/pmserver reissue-server-cert -dir $ETC/pki -hosts ...)"
     fi
   fi
+  # Certificates issued while the clock was ahead start in the future: every endpoint and browser
+  # with a correct clock refuses them ("certificate has expired or is not yet valid"). Checked after
+  # the clock step above, so a fixed clock gets a server certificate valid from now.
+  if [ $INSECURE = 0 ] && [ -f "$ETC/pki/server.pem" ] && command -v openssl >/dev/null; then
+    cert_start() { # notBefore as epoch seconds; 0 when unreadable
+      local d; d=$(openssl x509 -in "$1" -noout -startdate 2>/dev/null | sed -n 's/^notBefore=//p')
+      [ -n "$d" ] && date -u -d "$d" +%s 2>/dev/null || echo 0; }
+    now_s=$(date -u +%s)
+    st=$(cert_start "$ETC/pki/server.pem")
+    if [ "$st" -gt $((now_s + 300)) ]; then
+      if as_user "$SVC_USER" "$PREFIX/bin/pmserver" reissue-server-cert -dir "$ETC/pki" >/dev/null; then
+        ok "server certificate started in the future ($(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC'): issued while the clock was ahead); reissued, valid from now (agents keep working: they pin the CA)"
+      else
+        warn "server certificate is valid only from $(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC') and reissuing it failed: sudo -u $SVC_USER $PREFIX/bin/pmserver reissue-server-cert -dir $ETC/pki"
+      fi
+    fi
+    st=$(cert_start "$ETC/pki/ca.pem")
+    if [ -f "$ETC/pki/ca.pem" ] && [ "$st" -gt $((now_s + 300)) ]; then
+      banner "The internal CA is valid only from $(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC'): it was created while this machine's clock" \
+             "was ahead. Endpoints and browsers refuse everything it signed until then. Do NOT replace it while agents are" \
+             "enrolled (they trust this CA): fix the clock (--ntp-server, or --timezone/--set-time) and wait until that time."
+    fi
+  fi
   if [ -d "$ETC/pki" ]; then
     # Everything to $SVC_USER except public/ (root-owned: the certbot hook writes there as root, N-1).
     find -P "$ETC/pki" -path "$PUBLIC_DIR" -prune -o -exec chown -h "$SVC_USER":"$SVC_USER" {} +

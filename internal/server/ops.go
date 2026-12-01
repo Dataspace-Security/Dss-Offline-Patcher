@@ -239,6 +239,18 @@ func (s *Server) runDelivery(ctx context.Context, kick <-chan struct{}) {
 	}
 }
 
+// fmtAhead: "5 h 30 min", "7 min".
+func fmtAhead(d time.Duration) string {
+	m := int(d.Round(time.Minute) / time.Minute)
+	if m < 60 {
+		return fmt.Sprintf("%d min", m)
+	}
+	if m%60 == 0 {
+		return fmt.Sprintf("%d h", m/60)
+	}
+	return fmt.Sprintf("%d h %d min", m/60, m%60)
+}
+
 // serverCertWarn: alert this long before the server TLS certificate expires.
 const serverCertWarn = 30 * 24 * time.Hour
 
@@ -259,6 +271,25 @@ func (s *Server) checkServerCert(ctx context.Context, now time.Time) error {
 	c, err := x509.ParseCertificate(blk.Bytes)
 	if err != nil {
 		return err
+	}
+	// Issued while the server's clock was ahead (seen at a bank: a clock set
+	// to local time with the zone left at UTC). Endpoints and browsers with a
+	// correct clock refuse it ("not yet valid"): no enrollment, no check-in.
+	if now.Before(c.NotBefore) {
+		return s.store.RaiseAlert(ctx, "critical", "server_cert_not_yet_valid", "server", pki.SerialHex(c), fmt.Sprintf(
+			"server TLS certificate is valid only from %s, %s from now: it was issued while the server's clock was ahead. Agents and browsers with a correct clock refuse it, so endpoints cannot connect or enroll. "+
+				"With the clock fixed, run `pmserver reissue-server-cert -dir <pki dir>` and restart pmserver (the installer does this itself)",
+			c.NotBefore.UTC().Format("2006-01-02 15:04 UTC"), fmtAhead(c.NotBefore.Sub(now))))
+	}
+	if s.cfg.PKIDir != "" {
+		if ca, err := pki.LoadCACert(s.cfg.PKIDir); err == nil && now.Before(ca.NotBefore) {
+			if err := s.store.RaiseAlert(ctx, "critical", "server_cert_not_yet_valid", "ca", pki.SerialHex(ca), fmt.Sprintf(
+				"the internal CA is valid only from %s, %s from now: it was created while the server's clock was ahead. Nothing it signed is trusted until then. "+
+					"Do not replace it (enrolled agents trust this CA): fix the clock and wait until that time",
+				ca.NotBefore.UTC().Format("2006-01-02 15:04 UTC"), fmtAhead(ca.NotBefore.Sub(now)))); err != nil {
+				return err
+			}
+		}
 	}
 	left := c.NotAfter.Sub(now)
 	if left > serverCertWarn {

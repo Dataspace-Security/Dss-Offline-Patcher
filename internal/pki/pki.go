@@ -96,6 +96,15 @@ func LoadServerCert(dir string) (*x509.Certificate, error) {
 	return ParseCertPEM(b)
 }
 
+// LoadCACert reads and parses the CA certificate (not its key) from dir.
+func LoadCACert(dir string) (*x509.Certificate, error) {
+	b, err := os.ReadFile(filepath.Join(dir, CAFile))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", CAFile, err)
+	}
+	return ParseCertPEM(b)
+}
+
 // HostIPs returns all IPv4 addresses (including loopback and all active network interfaces)
 // and hostname for the local machine so server certificates automatically cover all of them dynamically.
 func HostIPs() []string {
