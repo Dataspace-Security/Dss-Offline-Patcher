@@ -384,11 +384,11 @@ func (s *Server) withPublicTLS(base *tls.Config) *tls.Config {
 	base.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		name := normHost(hello.ServerName)
 		if helloOffersAgent(hello) || name == "" || !s.cfg.isPublicName(name) {
-			return nil, nil // agent path: internal certificate, client certificate requested
+			return s.reissued.Load(), nil // agent path: internal certificate (reissued one if any), client certificate requested
 		}
 		c := s.pub.get(name)
 		if c == nil {
-			return nil, nil // unusable public certificate: fall back, never fail the handshake
+			return s.reissued.Load(), nil // unusable public certificate: fall back, never fail the handshake
 		}
 		if hello.Conn != nil {
 			s.publicConns.Store(hello.Conn, struct{}{})

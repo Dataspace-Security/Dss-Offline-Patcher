@@ -275,7 +275,16 @@ func (s *Server) checkServerCert(ctx context.Context, now time.Time) error {
 	// Issued while the server's clock was ahead (seen at a bank: a clock set
 	// to local time with the zone left at UTC). Endpoints and browsers with a
 	// correct clock refuse it ("not yet valid"): no enrollment, no check-in.
-	if now.Before(c.NotBefore) {
+	if now.Add(certFutureSlack).Before(c.NotBefore) {
+		// Fix it ourselves: same names, same CA, served to new connections
+		// at once. Only an external certificate (or no CA key) needs a person.
+		if ok, err := s.renewTLS(c); err != nil {
+			s.log.Error("could not reissue the future-dated server certificate", "err", err)
+		} else if ok {
+			s.log.Warn("server certificate started in the future (issued while the clock was ahead): reissued and in use", "was_valid_from", c.NotBefore.UTC())
+			return s.store.Audit(ctx, store.Ev{Actor: "system:scheduler", Action: "server.cert_reissued", ObjectType: "server", ObjectID: pki.SerialHex(c),
+				Details: map[string]any{"reason": "certificate started in the future (issued while the server's clock was ahead)", "was_valid_from": c.NotBefore.UTC().Format(time.RFC3339)}})
+		}
 		return s.store.RaiseAlert(ctx, "critical", "server_cert_not_yet_valid", "server", pki.SerialHex(c), fmt.Sprintf(
 			"server TLS certificate is valid only from %s, %s from now: it was issued while the server's clock was ahead. Agents and browsers with a correct clock refuse it, so endpoints cannot connect or enroll. "+
 				"With the clock fixed, run `pmserver reissue-server-cert -dir <pki dir>` and restart pmserver (the installer does this itself)",

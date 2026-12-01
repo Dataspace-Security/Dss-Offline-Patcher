@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"offpatch/internal/pki"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,4 +260,67 @@ func TestServerCertNotYetValidAlert(t *testing.T) {
 		!strings.Contains(as[0].Message, "5 h 30 min from now") || !strings.Contains(as[0].Message, "reissue-server-cert") {
 		t.Fatalf("alert: %+v", as)
 	}
+}
+
+// The server fixes a future-dated certificate itself, while running: the
+// alert sweep reissues it (same names, same CA) and new connections get the
+// new one at once, without a restart. An endpoint pinning the CA connects.
+func TestServerReissuesFutureCertWhileRunning(t *testing.T) {
+	s := newTestServer(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := pki.Init(dir, []string{"127.0.0.1", "pm.test"}); err != nil {
+		t.Fatal(err)
+	}
+	ca, err := pki.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ca, s.cfg.PKIDir = ca, dir
+	s.cfg.TLSCert, s.cfg.TLSKey = filepath.Join(dir, pki.ServerCert), filepath.Join(dir, pki.ServerKey)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.TLS = s.TLSConfig()
+	srv.StartTLS()
+	defer srv.Close()
+
+	// The server certificate is replaced by one issued while the clock was
+	// 5 h 30 min ahead (signed by the same CA, as the server would have).
+	b, _ := os.ReadFile(filepath.Join(dir, pki.CAKeyFile))
+	blk, _ := pem.Decode(b)
+	caKey, err := x509.ParseECPrivateKey(blk.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	nb := time.Now().Add(4*time.Hour + 30*time.Minute)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(77), Subject: pkix.Name{CommonName: "pm"}, NotBefore: nb, NotAfter: nb.Add(365 * 24 * time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, DNSNames: []string{"pm.test"}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &k.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(s.cfg.TLSCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	kb, _ := x509.MarshalECPrivateKey(k)
+	os.WriteFile(s.cfg.TLSKey, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
+
+	if err := s.checkServerCert(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c, err := pki.LoadServerCert(dir)
+	if err != nil || !c.NotBefore.Before(time.Now()) || c.SerialNumber.Cmp(big.NewInt(77)) == 0 {
+		t.Fatalf("certificate not reissued: %v %+v", err, c)
+	}
+	if as, _ := s.store.ListAlerts(ctx, true); len(as) != 0 {
+		t.Fatalf("fixed by itself, no alert expected: %+v", as)
+	}
+	// A client pinning the CA connects to the running server: it gets the
+	// reissued certificate (the old one would be "not yet valid").
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.Cert)
+	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "pm.test"}}}
+	resp, err := hc.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("client after reissue: %v", err)
+	}
+	resp.Body.Close()
 }

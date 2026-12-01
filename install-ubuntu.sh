@@ -61,6 +61,10 @@
 #
 # Clock (any role). Two-step sign-in codes, bundle expiry, certificates and audit times all depend
 # on the clock; an isolated server usually has no internet time, so give it the bank's own source:
+#                                     Without this option, a clock that is not synchronized is fixed
+#                                     automatically: the installer tries this network's own DNS servers
+#                                     and gateway (private addresses only) as time sources and keeps the
+#                                     one that answers
 #   --ntp-server HOST[,HOST]          the bank's NTP server(s) (IP or name). Configures
 #                                     systemd-timesyncd (or chrony when it runs) to use only these,
 #                                     turns time sync on and waits for it (remembered; --no-ntp-server
@@ -1153,8 +1157,9 @@ NTP_DROPIN=/etc/systemd/timesyncd.conf.d/offpatch.conf
 CHRONY_SOURCES=/etc/chrony/sources.d/offpatch.sources
 ntp_synced() { [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)" = yes ]; }
 chrony_active() { [ $HAVE_SYSTEMD = 1 ] && systemctl is-active --quiet chrony 2>/dev/null; }
-configure_ntp() { # NTP_SERVERS (space or comma separated); empty = remove ours
-  local hosts=${NTP_SERVERS//,/ } h
+configure_ntp() { # [hosts [how]]: default $NTP_SERVERS (space or comma separated); empty = remove ours
+  local hosts=${1-$NTP_SERVERS} how=${2:---ntp-server} h
+  hosts=${hosts//,/ }
   if chrony_active; then
     if [ -z "$hosts" ]; then
       [ ! -f "$CHRONY_SOURCES" ] || { rm -f "$CHRONY_SOURCES"; chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony; ok "NTP: removed the offpatch chrony sources"; }
@@ -1164,7 +1169,7 @@ configure_ntp() { # NTP_SERVERS (space or comma separated); empty = remove ours
       warn "NTP: chrony runs but /etc/chrony/chrony.conf has no 'sourcedir /etc/chrony/sources.d': add 'server <host> iburst' for $hosts there yourself"
       return 0; }
     mkdir -p "$(dirname "$CHRONY_SOURCES")"
-    { echo "# Written by install-ubuntu.sh (--ntp-server)"; for h in $hosts; do echo "server $h iburst"; done; } > "$CHRONY_SOURCES"
+    { echo "# Written by install-ubuntu.sh ($how)"; for h in $hosts; do echo "server $h iburst"; done; } > "$CHRONY_SOURCES"
     chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony
     ok "NTP: chrony uses $hosts ($CHRONY_SOURCES)"
     return 0
@@ -1179,10 +1184,28 @@ configure_ntp() { # NTP_SERVERS (space or comma separated); empty = remove ours
   fi
   mkdir -p "$(dirname "$NTP_DROPIN")"
   # FallbackNTP empty: never fall back to Ubuntu's public servers from an isolated zone.
-  printf '# Written by install-ubuntu.sh (--ntp-server)\n[Time]\nNTP=%s\nFallbackNTP=\n' "$hosts" > "$NTP_DROPIN"
+  printf '# Written by install-ubuntu.sh (%s)\n[Time]\nNTP=%s\nFallbackNTP=\n' "$how" "$hosts" > "$NTP_DROPIN"
   timedatectl set-ntp true 2>/dev/null || true
   systemctl restart systemd-timesyncd
   ok "NTP: systemd-timesyncd uses $hosts ($NTP_DROPIN)"
+}
+# This network's own servers that may serve time: the DNS servers this machine uses and its default
+# gateway (in bank networks usually the domain controllers and core routers, which serve NTP).
+# Private IPv4 addresses only: never an internet server.
+ntp_candidates() {
+  local c="" h
+  command -v resolvectl >/dev/null && c=$(resolvectl dns 2>/dev/null | sed 's/^[^:]*://')
+  c="$c $(sed -n 's/^nameserver[[:space:]]\{1,\}//p' /etc/resolv.conf 2>/dev/null)"
+  c="$c $(ip -4 route show default 2>/dev/null | awk '{print $3}')"
+  for h in $c; do
+    [[ "$h" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || continue
+    case "$h" in 127.*|0.*|169.254.*) continue ;; esac
+    is_global_ip "$h" && continue
+    printf '%s\n' "$h"
+  done | awk '!seen[$0]++' | head -n 4 | paste -sd' ' -
+}
+ntp_source() { # the server the clock synced from, when the time service says
+  timedatectl show-timesync -p ServerName --value 2>/dev/null || true
 }
 setup_clock() {
   command -v timedatectl >/dev/null || { warn "timedatectl not found: cannot check the clock"; return 0; }
@@ -1197,9 +1220,26 @@ setup_clock() {
     ok "clock set to $SET_TIME_IN ($(date +%Z)); it drifts without an NTP source"
   fi
   if [ -n "$NTP_SERVERS" ] || [ $NO_NTP_SERVER = 1 ]; then configure_ntp; fi
+  local i auto=""
   if [ -n "$NTP_SERVERS" ] && ! ntp_synced; then
-    local i
     for i in $(seq 1 30); do ntp_synced && break; sleep 1; done
+  fi
+  # Fixed automatically: not synchronized and no time source given, so try this network's own
+  # servers. The time service keeps the clock right from then on; nothing to run again.
+  if ! ntp_synced && [ -z "$NTP_SERVERS" ] && [ $NO_NTP_SERVER = 0 ] && [ -z "$SET_TIME_IN" ]; then
+    auto=$(ntp_candidates)
+    if [ -n "$auto" ]; then
+      echo "  clock not synchronized and no --ntp-server: trying this network's own servers as time sources: $auto"
+      configure_ntp "$auto" "automatic: this network's DNS servers / gateway"
+      for i in $(seq 1 30); do ntp_synced && break; sleep 1; done
+      if ntp_synced; then
+        local src; src=$(ntp_source)
+        ok "clock now synchronized automatically from ${src:-one of $auto} (kept in sync from now on; --ntp-server <IP> to choose another)"
+      else
+        configure_ntp "" # none of them serves time: leave the time service as it was
+        warn "none of this network's DNS servers / gateway ($auto) answered as a time server within 30 s"
+      fi
+    fi
   fi
   local zone; zone=$(timedatectl show -p Timezone --value 2>/dev/null || echo unknown)
   if ntp_synced; then

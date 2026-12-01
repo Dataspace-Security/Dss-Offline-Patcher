@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"offpatch/internal/pki"
@@ -44,6 +45,13 @@ type Server struct {
 	publicConns sync.Map
 	// storageMu: one FreeStorage run at a time (startup, approvals, deletes).
 	storageMu sync.Mutex
+	// tlsBase: the internal TLS configuration being served; reissued: its
+	// replacement after the server certificate was reissued while running
+	// (renewTLS), handed to new connections by GetConfigForClient. nil =
+	// serve tlsBase as it is.
+	tlsBase  *tls.Config
+	reissued atomic.Pointer[tls.Config]
+	tlsMu    sync.Mutex
 
 	// Set by TLSConfig before serving: whether the CA is sent in the chain
 	// (needed to pin it) and the names/IPs the server certificate covers.
@@ -138,7 +146,15 @@ func New(cfg *Config, st *store.Store, rp *repo.Repo, ui fs.FS, log *slog.Logger
 // With public_tls, connections asking for a public name (SNI) get the public
 // certificate and no client-certificate request instead (publictls.go).
 func (s *Server) TLSConfig() *tls.Config {
-	cfg := s.withPublicTLS(s.internalTLSConfig())
+	base := s.internalTLSConfig()
+	// A certificate reissued while running is served to new connections at
+	// once (no restart): see renewTLS. withPublicTLS keeps this for the
+	// internal (agent) path.
+	base.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return s.reissued.Load(), nil }
+	s.tlsMu.Lock()
+	s.tlsBase = base
+	s.tlsMu.Unlock()
+	cfg := s.withPublicTLS(base)
 	// checkAgentURLCert logs ERROR and returns a descriptive error when the
 	// agent IP is not in the server certificate SANs (causes curl error 60 on
 	// agent install). The error is already logged at ERROR level; we surface it
@@ -205,6 +221,15 @@ func (s *Server) autoHealServerCert() {
 		for _, ip := range existing.IPAddresses {
 			currentHosts = append(currentHosts, ip.String())
 		}
+		// Issued while the clock was ahead: endpoints with a correct clock
+		// refuse it. Reissue (same names, same CA) now that the clock is right.
+		if time.Now().Add(certFutureSlack).Before(existing.NotBefore) && len(currentHosts) > 0 {
+			s.log.Warn("server certificate starts in the future (issued while the clock was ahead): reissuing it", "not_before", existing.NotBefore.UTC())
+			if err := s.reissueServerCert(currentHosts); err != nil {
+				s.log.Error("could not reissue the future-dated server certificate", "err", err)
+			}
+			return
+		}
 	}
 
 	covers := func(host string) bool {
@@ -258,17 +283,62 @@ func (s *Server) autoHealServerCert() {
 		"hosts", strings.Join(newHosts, ","),
 	)
 
-	// Backup old server cert/key if present
+	if err := s.reissueServerCert(newHosts); err != nil {
+		s.log.Error("could not auto-heal server TLS certificate", "err", err)
+	}
+}
+
+// certFutureSlack: a server certificate starting more than this far in the
+// future was issued while the clock was ahead (certificates start an hour
+// before issue, so a correct clock never gets here).
+const certFutureSlack = 5 * time.Minute
+
+// reissueServerCert issues a new internal server certificate for hosts with
+// the internal CA (agents pin the CA, so they keep trusting it), keeping the
+// previous files as .old.
+func (s *Server) reissueServerCert(hosts []string) error {
 	for _, f := range []string{pki.ServerCert, pki.ServerKey} {
 		p := filepath.Join(s.cfg.PKIDir, f)
 		if _, err := os.Stat(p); err == nil {
 			_ = os.Rename(p, p+".old")
 		}
 	}
+	return s.ca.IssueServer(s.cfg.PKIDir, hosts)
+}
 
-	if err := s.ca.IssueServer(s.cfg.PKIDir, newHosts); err != nil {
-		s.log.Error("could not auto-heal server TLS certificate", "err", err)
+// renewTLS reissues a future-dated internal server certificate while the
+// server runs and serves it to new connections at once. It returns whether
+// it did; false when the certificate is not the internal one, or there is no
+// CA key (then the alert asks for pmserver reissue-server-cert).
+func (s *Server) renewTLS(c *x509.Certificate) (bool, error) {
+	if s.ca == nil || s.cfg.PKIDir == "" || filepath.Dir(filepath.Clean(s.cfg.TLSCert)) != filepath.Clean(s.cfg.PKIDir) {
+		return false, nil
 	}
+	hosts := append([]string{}, c.DNSNames...)
+	for _, ip := range c.IPAddresses {
+		hosts = append(hosts, ip.String())
+	}
+	if len(hosts) == 0 {
+		return false, nil
+	}
+	if err := s.reissueServerCert(hosts); err != nil {
+		return false, err
+	}
+	pair, err := tls.LoadX509KeyPair(s.cfg.TLSCert, s.cfg.TLSKey)
+	if err != nil {
+		return false, err
+	}
+	pair.Certificate = append(pair.Certificate, s.ca.Cert.Raw) // the chain clients pin the CA from
+	s.tlsMu.Lock()
+	base := s.tlsBase
+	s.tlsMu.Unlock()
+	if base != nil {
+		next := base.Clone()
+		next.Certificates = []tls.Certificate{pair}
+		next.GetConfigForClient = nil
+		s.reissued.Store(next)
+	}
+	return true, nil
 }
 
 // principal is who is calling: User is the name (the email for local

@@ -24,7 +24,7 @@ metrics.
 | Transfer receiver | Two-machine layout only: the diode/gateway must deliver files into `<data_dir>/inbox/`. |
 | For SSO | An OIDC client registered at your IdP, IdP reachable from the server, IdP groups per role. |
 | Audit export storage | A mount for `audit_export_dir` on separate / WORM storage (see step 9). |
-| Time source | An internal NTP server: pass it as `--ntp-server <IP>` and the installer configures time sync (systemd-timesyncd, or chrony when it runs) and waits for it. Without one: `--timezone <Area/City> --set-time "YYYY-MM-DD HH:MM"` sets the clock once. The installer prints the server time and warns if the clock is not synchronized; a wrong clock makes every two-step sign-in code fail. |
+| Time source | An internal NTP server. Without `--ntp-server`, an unsynchronized clock is fixed automatically: the installer tries this network's own DNS servers and gateway (domain controllers usually serve time; private addresses only, never the internet) and keeps whichever answers. To choose one, pass `--ntp-server <IP>` and the installer configures time sync (systemd-timesyncd, or chrony when it runs) and waits for it. Without one: `--timezone <Area/City> --set-time "YYYY-MM-DD HH:MM"` sets the clock once. The installer prints the server time and warns if the clock is not synchronized; a wrong clock makes every two-step sign-in code fail. |
 
 Two install methods. Their paths differ; see [Paths by install method](README.md#paths-by-install-method).
 
