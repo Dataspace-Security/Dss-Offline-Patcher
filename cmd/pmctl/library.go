@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"offpatch/internal/acqrequest"
@@ -29,9 +30,16 @@ import (
 )
 
 const (
-	libraryMaxLookups  = 300
-	libraryWorkers     = 8
-	libraryMaxWarnings = 10
+	// libraryMaxLookups caps new manifest lookups per run (acquire.json
+	// library_max_lookups up to this); libraryDefaultLookups is the default.
+	// Each lookup is two requests to raw.githubusercontent.com, which limits
+	// anonymous clients: a modest default every hour keeps requested imports
+	// (fetched first in a run) clear of GitHub's 429, and the cache means
+	// only new versions are looked up once the Library is filled.
+	libraryMaxLookups     = 300
+	libraryDefaultLookups = 60
+	libraryWorkers        = 4
+	libraryMaxWarnings    = 10
 )
 
 type libraryID struct {
@@ -124,15 +132,29 @@ func resolveLibrary(ctx context.Context, hc *http.Client, base string, apps []in
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var limited atomic.Bool // GitHub said 429: leave the rest for the next run
 	sem := make(chan struct{}, libraryWorkers)
 	for _, j := range todo {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(j job) {
 			defer func() { <-sem; wg.Done() }()
+			if limited.Load() {
+				mu.Lock()
+				res.deferred++
+				mu.Unlock()
+				return
+			}
 			r, err := acquire.ResolveWinget(ctx, hc, base, j.app.ID, j.app.Version, now)
 			mu.Lock()
 			defer mu.Unlock()
+			if acquire.IsRateLimited(err) {
+				if !limited.Swap(true) {
+					warns = append(warns, "GitHub rate limit reached (HTTP 429): the remaining lookups are left for the next run (acquire.json github_token_file raises the limit)")
+				}
+				res.deferred++
+				return
+			}
 			res.lookedUp++
 			switch {
 			case errors.Is(err, acquire.ErrWingetNotFound):
@@ -166,7 +188,7 @@ func resolveLibrary(ctx context.Context, hc *http.Client, base string, apps []in
 func (r libraryResult) summary() string {
 	s := fmt.Sprintf("library: %d packages (%d importable), %d looked up", len(r.resolved), r.importable, r.lookedUp)
 	if r.deferred > 0 {
-		s += fmt.Sprintf(", %d left for the next run (at most %d lookups per run)", r.deferred, libraryMaxLookups)
+		s += fmt.Sprintf(", %d left for the next run", r.deferred)
 	}
 	return s
 }

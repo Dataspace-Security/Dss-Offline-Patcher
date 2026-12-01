@@ -100,6 +100,12 @@ type autoConfig struct {
 	// CRL cannot be checked (default: record revocation "unknown").
 	RequireRevocationCheck bool `json:"require_revocation_check"`
 
+	// GitHubTokenFile: a file holding a GitHub token (any account; no scopes
+	// needed). The winget manifests live on raw.githubusercontent.com, which
+	// limits anonymous clients (HTTP 429); with a token GitHub allows far
+	// more. Sent only to GitHub's own hosts. Keep the file 0600.
+	GitHubTokenFile string `json:"github_token_file"`
+
 	// AllowedSourceHosts: the only hosts an auto-download policy may point
 	// downloads at (winget index / manifests, catalog, MSRC, mirrors,
 	// vendor-url), also for redirects. Exact names or "*.domain"; "default"
@@ -367,6 +373,17 @@ func loadAutoConfig(path string) (*autoConfig, error) {
 	c.Send.To, c.Send.Log = abs(c.Send.To), abs(c.Send.Log)
 	c.Requests = abs(c.Requests)
 	c.AuthenticodeRoots = abs(c.AuthenticodeRoots)
+	if c.GitHubTokenFile = abs(c.GitHubTokenFile); c.GitHubTokenFile != "" {
+		t, err := os.ReadFile(c.GitHubTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("config: github_token_file: %w", err)
+		}
+		tok := strings.TrimSpace(string(t))
+		if tok == "" || strings.ContainsAny(tok, " \t\r\n") {
+			return nil, fmt.Errorf("config: github_token_file %s: one token on one line expected", c.GitHubTokenFile)
+		}
+		acquire.GitHubToken = tok
+	}
 	if c.policyPins, err = acqpolicy.ParsePins(c.PolicyPublicKeys); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}

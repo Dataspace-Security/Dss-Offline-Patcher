@@ -248,6 +248,7 @@ Other behaviour:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `github_token_file` | — | file with a GitHub token (any account, no scopes), one line, mode 0600. Sent only to GitHub's hosts (`raw.githubusercontent.com`, `api.github.com`, `github.com`): GitHub then allows far more manifest requests per hour than for anonymous clients (fewer HTTP 429 "Import failed" items) |
 | `max_bundle_bytes` | `30064771072` (28 GiB) | maximum size of one bundle; keep it below the server's `max_bundle_bytes` (32 GiB) |
 | `max_bundle_packages` | `450` | maximum packages per bundle (1–500; the server's `max_files` is 500) |
 | `run_timeout` | `"6h"` | deadline for the whole run |
@@ -279,7 +280,7 @@ Besides the newest version of every winget package (`apps`), update intelligence
 
 **Which packages:** the configured ones (`intel.library` and the `winget_id` of `apps` entries), every app id an acquisition request ever asked for (kept in `state.json` `requested_apps`; on the first run also read from `<requests>/done/`), and a built-in list of 288 common enterprise packages (browsers, archivers, PDF readers, meeting clients, Java runtimes, Python, Git, PuTTY, WinSCP, KeePass, Wireshark, VS Code, Visual C++ runtimes, ...; `cmd/pmctl/library_common.go`). Ids missing from the winget index are skipped (a warning for configured and requested ones).
 
-**Cost:** each package version is looked up once: entries are cached by `id@version` in `state.json` (`library`; only the newest version of each id is kept). At most 300 new lookups happen per run (configured first, then requested, newest first, then the built-in list); the rest follow on the next runs. A failed lookup is a warning (at most 10 listed, then "+N more") and is retried next run; it never marks the intelligence feed failed. The feed shows e.g. `..., 212 in the library` and `library: 212 packages (131 importable), 37 looked up`.
+**Cost:** each package version is looked up once: entries are cached by `id@version` in `state.json` (`library`; only the newest version of each id is kept). At most 60 new lookups happen per run by default (`library_max_lookups`, up to 300; configured first, then requested, newest first, then the built-in list); the rest follow on the next runs. Each lookup is two requests to `raw.githubusercontent.com`, which limits anonymous clients: the first HTTP 429 ("too many requests") stops the lookups for that run (one warning; the rest next run), and every winget manifest fetch retries a 429, waiting as long as GitHub's `Retry-After` says (at most 2 minutes, 5 attempts). Requested imports are fetched before the Library in each run. A GitHub token (`github_token_file`, below) raises GitHub's limit a lot. A failed lookup is a warning (at most 10 listed, then "+N more") and is retried next run; it never marks the intelligence feed failed. The feed shows e.g. `..., 212 in the library` and `library: 212 packages (131 importable), 37 looked up`.
 
 **Importable** (the rule the console shows; `intel.Importable`, which `acquire.LibraryImportable` and pmctl's installer choice `acquire.PickInstaller` apply too, so they always agree): "yes" if, for the architecture needed (for an app nobody has installed yet: any architecture),
 
@@ -300,7 +301,7 @@ Otherwise "no" with the reason: `EXE installer without a documented silent switc
 | `library` | `[]` | extra winget ids to describe |
 | `no_library` | `false` | send no `resolved` section |
 | `library_no_common` | `false` | only configured and requested ids, not the built-in list |
-| `library_max_lookups` | `300` | new manifest lookups per run (at most 300) |
+| `library_max_lookups` | `60` | new manifest lookups per run (at most 300) |
 
 `pmctl intel` (manual) resolves the built-in list too, without a cache; `-no-library` skips it, `-library a.b,c.d` adds ids and `-winget-manifests-url` points at a mirror.
 

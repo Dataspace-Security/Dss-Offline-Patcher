@@ -71,3 +71,57 @@ func TestCAEvidenceAndSupersededEndpoints(t *testing.T) {
 		t.Fatalf("retired under an unchanged CA: %d", n)
 	}
 }
+
+// "Not picked up" (bank, 1 Dec 2026): a status report written while the
+// clock was ahead (finished 13:38 UTC, seen at 10:30 UTC) made every new
+// request look missed at once; and a run already under way when a request
+// was queued cannot have seen it, however late it finishes.
+func TestStaleRequestClockAndStart(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	now := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	rec := func(id string, created time.Time) {
+		t.Helper()
+		if err := s.RecordAcqRequest(ctx, AcqRequestRecord{RequestID: id, CreatedAt: created.Format(time.RFC3339), CreatedBy: "user:otto",
+			Items: []AcqRequestItem{{Kind: "app", Key: "Google.Chrome.EXE", Version: "158.0.8127.89"}}},
+			Ev{Actor: "user:otto", Action: "acquisition.request_exported", ObjectType: "acquisition_request", ObjectID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(id string) string {
+		t.Helper()
+		list, _ := s.ListAcqRequests(ctx, 0)
+		for _, r := range list {
+			if r.RequestID == id {
+				return r.Items[0].Status
+			}
+		}
+		t.Fatalf("no %s", id)
+		return ""
+	}
+	run := func(started, finished time.Time) {
+		t.Helper()
+		rep := `{"started_at":"` + started.Format(time.RFC3339) + `","feeds":[]}`
+		if err := s.RecordAcquisition(ctx, "acq-zone-1", finished.Format(time.RFC3339), "ok", "k", []byte(rep), "ok"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A report from the wrong-clock period, dated 13:38 UTC (3 h in the future).
+	run(time.Date(2026, 12, 1, 13, 30, 0, 0, time.UTC), time.Date(2026, 12, 1, 13, 38, 37, 0, time.UTC))
+	rec("req-new", now.Add(-15*time.Second))
+	if st := status("req-new"); st != "requested" {
+		t.Fatalf("a future-dated report made a new request look missed: %s", st)
+	}
+	// A long run that started before the request and finished an hour later.
+	rec("req-b", now.Add(-time.Hour))
+	run(now.Add(-70*time.Minute), now.Add(-5*time.Minute))
+	if st := status("req-b"); st != "requested" {
+		t.Fatalf("a run already under way counted as missing it: %s", st)
+	}
+	// A run that started 20 minutes after the request and did not list it.
+	run(now.Add(-40*time.Minute), now.Add(-2*time.Minute))
+	if st := status("req-b"); st != "stale" {
+		t.Fatalf("a later run that missed it: %s", st)
+	}
+}

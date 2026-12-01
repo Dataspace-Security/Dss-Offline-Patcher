@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -142,29 +141,21 @@ func FetchWingetManifest(ctx context.Context, hc *http.Client, base, id, version
 	return nil, "", ErrWingetNotFound
 }
 
+// getManifest fetches one winget manifest file with the shared retrying
+// reader (doRead): transport errors, 5xx and GitHub's 429 rate limit are
+// retried, honouring Retry-After; a 404 is ErrWingetNotFound.
 func getManifest(ctx context.Context, hc *http.Client, u string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", DefaultUserAgent)
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	b, err := doRead(ctx, hc, req, maxWingetManifest)
+	if IsNotFound(err) {
 		return nil, ErrWingetNotFound
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: HTTP %d", u, resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxWingetManifest+1))
 	if err != nil {
 		return nil, err
-	}
-	if len(b) > maxWingetManifest {
-		return nil, fmt.Errorf("GET %s: manifest larger than %d bytes", u, maxWingetManifest)
 	}
 	return b, nil
 }

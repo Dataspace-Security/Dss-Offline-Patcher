@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -181,38 +180,67 @@ func (s *Store) requestsSeen(ctx context.Context) (map[string]string, error) {
 const StaleRequestGrace = 10 * time.Minute
 
 // acqRun is the newest acquisition status report (by finished_at): when it
-// finished and the request ids it listed (in a request feed or an item
-// result).
+// ran and which request ids it listed (as a "request" feed or on an item).
 type acqRun struct {
 	finishedAt string
+	started    time.Time // zero for reports without started_at
 	finished   time.Time
 	listed     map[string]bool
 }
 
-// missed reports whether the run finished more than StaleRequestGrace after
-// createdAt and did not list the request.
+// missed reports whether the run should have picked the request up and did
+// not list it: it STARTED more than StaleRequestGrace after the request was
+// created (a run already under way when the request was queued cannot see
+// it, however late it finishes). Reports without a start time fall back to
+// the finish time.
 func (r acqRun) missed(requestID, createdAt string) bool {
 	if r.finished.IsZero() || r.listed[requestID] {
 		return false
 	}
-	return r.finished.After(parseTime(createdAt).Add(StaleRequestGrace))
+	at := r.started
+	if at.IsZero() {
+		at = r.finished
+	}
+	return at.After(parseTime(createdAt).Add(StaleRequestGrace))
 }
 
-// lastAcqRun loads the newest acquisition status report's finish time and
-// listed request ids (zero acqRun when there is none).
+// acqFutureSlack: a report finishing later than now plus this was written
+// while a clock was ahead; it must not decide that requests were missed
+// (every new request would look missed until real time caught up).
+const acqFutureSlack = 5 * time.Minute
+
+// lastAcqRun loads the newest acquisition status report that is not dated in
+// the future: its start and finish times and the request ids it listed (zero
+// acqRun when there is none).
 func (s *Store) lastAcqRun(ctx context.Context) (acqRun, error) {
-	var id int64
-	var fin, rep string
-	err := s.db.QueryRowContext(ctx, `SELECT id, finished_at, report FROM acquisition_reports ORDER BY finished_at DESC, id DESC LIMIT 1`).Scan(&id, &fin, &rep)
-	if errors.Is(err, sql.ErrNoRows) {
-		return acqRun{}, nil
-	}
+	limit := s.Now().Add(acqFutureSlack)
+	rows, err := s.db.QueryContext(ctx, `SELECT finished_at, report FROM acquisition_reports ORDER BY finished_at DESC, id DESC LIMIT 200`)
 	if err != nil {
 		return acqRun{}, err
 	}
+	var fin, rep string
+	found := false
+	for rows.Next() {
+		if err := rows.Scan(&fin, &rep); err != nil {
+			rows.Close()
+			return acqRun{}, err
+		}
+		if t := parseTime(fin); !t.IsZero() && !t.After(limit) {
+			found = true
+			break
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return acqRun{}, err
+	}
+	if !found {
+		return acqRun{}, nil
+	}
 	run := acqRun{finishedAt: fin, finished: parseTime(fin), listed: map[string]bool{}}
 	var doc struct {
-		Feeds []struct {
+		StartedAt string `json:"started_at"`
+		Feeds     []struct {
 			Type string `json:"type"`
 			Name string `json:"name"`
 		} `json:"feeds"`
@@ -223,6 +251,7 @@ func (s *Store) lastAcqRun(ctx context.Context) (acqRun, error) {
 	if json.Unmarshal([]byte(rep), &doc) != nil {
 		return acqRun{}, nil // unreadable: say nothing rather than guess
 	}
+	run.started = parseTime(doc.StartedAt)
 	for _, f := range doc.Feeds {
 		if f.Type == "request" {
 			run.listed[f.Name] = true

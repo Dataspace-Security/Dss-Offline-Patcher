@@ -31,7 +31,7 @@ type intelOpts struct {
 	NoLibrary bool     `json:"no_library"`
 	// LibraryNoCommon: only configured and requested ids, not the built-in list.
 	LibraryNoCommon bool `json:"library_no_common"`
-	// LibraryMaxLookups: new manifest lookups per run (default and maximum 300).
+	// LibraryMaxLookups: new manifest lookups per run (default 60, at most 300).
 	LibraryMaxLookups int `json:"library_max_lookups"`
 }
 
@@ -49,7 +49,10 @@ func addLibrary(ctx context.Context, hc *http.Client, d *intel.Doc, o intelOpts,
 		common = nil
 	}
 	max := o.LibraryMaxLookups
-	if max <= 0 || max > libraryMaxLookups {
+	switch {
+	case max <= 0:
+		max = libraryDefaultLookups
+	case max > libraryMaxLookups:
 		max = libraryMaxLookups
 	}
 	ids := libraryIDs(append(slices.Clone(o.Library), configured...), requested, common)

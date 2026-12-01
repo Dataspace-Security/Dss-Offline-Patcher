@@ -5,10 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"offpatch/internal/acquire"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,5 +185,36 @@ func TestLoadConfigWingetID(t *testing.T) {
 	os.WriteFile(p, []byte(cfg("../evil")), 0o600)
 	if _, err := loadAutoConfig(p); err == nil {
 		t.Error("bad winget_id accepted")
+	}
+}
+
+// GitHub's 429 stops the Library lookups for the run: the rest are left for
+// the next run (no hammering), with one warning, and nothing is cached wrongly.
+func TestResolveLibraryStopsOnRateLimit(t *testing.T) {
+	saved := acquire.RetryBackoff
+	acquire.RetryBackoff = func(int) time.Duration { return time.Millisecond }
+	defer func() { acquire.RetryBackoff = saved }()
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { // manifests are https only
+		calls.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	var apps []intel.App
+	var ids []libraryID
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprintf("Contoso.App%02d", i)
+		apps = append(apps, intel.App{ID: id, Version: "1.0"})
+		ids = append(ids, libraryID{id: id, why: "common"})
+	}
+	res := resolveLibrary(context.Background(), srv.Client(), srv.URL, apps, ids, nil, 300, time.Now())
+	if res.lookedUp != 0 || res.deferred != 40 || len(res.cache) != 0 {
+		t.Fatalf("looked %d deferred %d cached %d", res.lookedUp, res.deferred, len(res.cache))
+	}
+	if n := calls.Load(); n > int32(libraryWorkers*5*2) {
+		t.Fatalf("kept hammering GitHub after the first 429: %d requests", n)
+	}
+	if w := strings.Join(res.warnings, "\n"); strings.Count(w, "rate limit") != 1 {
+		t.Fatalf("warnings: %v", res.warnings)
 	}
 }
