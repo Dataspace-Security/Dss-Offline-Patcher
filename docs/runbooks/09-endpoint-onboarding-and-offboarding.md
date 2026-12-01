@@ -115,9 +115,45 @@ Ask the security team to allow, before the rollout:
 | Service (may be created and changed) | `offpatch-agent` ("offpatch Endpoint Agent") |
 | Network | `https://<server IP>:8443` (the management server only) |
 
-With a code-signed agent (`make dist` with `SIGN_PFX`, see `scripts/dist.sh`), allow the publisher
-instead of the path. Then run the enrollment command again on the affected PCs: it repairs the
-service in place.
+Then run the enrollment command again on the affected PCs: it repairs the service in place.
+
+### Signing the agent on-premises with the bank's own certificate (optional, recommended)
+
+A path exception trusts whatever sits at that path; endpoint security can instead trust the
+**publisher** of a signed program, which also survives upgrades of the same publisher. The bank can
+sign `pmagent.exe` itself, fully on-premises, with a code-signing certificate from its internal CA
+(Active Directory Certificate Services, "Code Signing" template). No public CA and no internet.
+
+1. Get the code-signing certificate (with its private key) into the signing admin's store
+   (Current User → Personal) on a Windows admin PC.
+2. Download `pmagent.exe` from the console (Endpoints → Add endpoints / Agent setup), or take
+   `bin/agent-dist/pmagent.exe` from the release folder. It must be **this release's** agent.
+3. Sign it in PowerShell (built into Windows; no extra tools):
+
+   ```powershell
+   $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Select-Object -First 1
+   Set-AuthenticodeSignature -FilePath .\pmagent.exe -Certificate $cert -HashAlgorithm SHA256
+   Get-AuthenticodeSignature .\pmagent.exe    # Status must be Valid
+   ```
+
+   With an internal time-stamping server add `-TimestampServer <its URL>`; without one the
+   signature counts only while the signing certificate is valid, so sign again before it expires.
+4. Copy the signed file to the server and run the installer with it:
+
+   ```bash
+   sudo ./install-ubuntu.sh --backup-keep 3 --agent-exe /path/to/pmagent.exe
+   ```
+
+   The installer refuses the file unless it is exactly this release's `pmagent.exe`, only signed
+   (`pmserver check-agent-exe`), and shows the signer. Later runs of the same release keep it.
+5. In the endpoint security console, trust programs signed by that certificate.
+6. On the PCs, run the console's enrollment command once: it installs the signed agent and
+   repairs the service.
+
+After each **upgrade** the agent is a new build: sign the new `pmagent.exe` and run the installer
+with `--agent-exe` again (it reminds you loudly until you do). The vendor's release build can also
+be signed (`make dist` with `SIGN_PFX`, see `scripts/dist.sh`); then the bank trusts the vendor
+instead and nothing needs signing on site.
 
 ## Onboarding — mass rollout
 

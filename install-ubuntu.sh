@@ -93,6 +93,14 @@
 #   --agent-url URL                   URL agents enroll against (default https://<--domain>:<port>; may
 #                                     be the public name: agents ask for their certificate by TLS ALPN)
 #
+# Windows agent signed by the bank (optional; role all/server). Endpoint security (e.g. Trend Micro
+# Apex One) trusts a signed program by its publisher; the bank can sign pmagent.exe on-premises with
+# its own code-signing certificate (internal CA): download it from the console (Agent setup), sign it
+# on a Windows admin PC (runbook 09), copy it here and run:
+#   --agent-exe FILE                  offer this signed pmagent.exe to the PCs instead of the unsigned
+#                                     build. Refused unless it is exactly this release's pmagent.exe,
+#                                     only signed. Needed again after each upgrade (new version)
+#
 # Console behind a reverse proxy on this host (optional; role all/server). When another program
 # (Temps, nginx, a load balancer) owns 443 and terminates TLS for the console's name, pmserver also
 # listens on 127.0.0.1:PORT in plain HTTP for it: console only (no agent API), connections only from
@@ -128,6 +136,7 @@ OTHER_ARGS=0                         # 1 = an option other than the public-certi
 CONSOLE_PROXY_PORT_IN="" NO_CONSOLE_PROXY=0   # --console-proxy-port / --no-console-proxy
 NTP_SERVERS_IN="" NO_NTP_SERVER=0 TIMEZONE_IN="" SET_TIME_IN=""   # clock options
 CA_FP_BEFORE="" CA_START_BEFORE=0 CA_REPLACED=0   # a future-dated CA replaced by pmserver at start
+AGENT_EXE_IN="" SIGNED_AGENT=0 WANT_SIGNED=0       # --agent-exe: bank-signed pmagent.exe for the PCs
 
 PREFIX=/opt/offpatch                 # binaries
 ETC=/etc/offpatch                    # config, PKI, keys
@@ -188,7 +197,7 @@ usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; ex
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --role|--port|--hosts|--go-version|--server|--token|--ca|--pubkey|--root-pubkey|--audit-dir|--allow-from|--backup-dir|--backup-keep|--admin-email|--export-root-key|--public-domain|--public-cert|--public-key|--acme-challenge|--cloudflare-credentials|--acme-email|--agent-url|--domain|--server-ip|--console-proxy-port|--ntp-server|--timezone|--set-time)
+    --role|--port|--hosts|--go-version|--server|--token|--ca|--pubkey|--root-pubkey|--audit-dir|--allow-from|--backup-dir|--backup-keep|--admin-email|--export-root-key|--public-domain|--public-cert|--public-key|--acme-challenge|--cloudflare-credentials|--acme-email|--agent-url|--domain|--server-ip|--console-proxy-port|--ntp-server|--timezone|--set-time|--agent-exe)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
@@ -233,6 +242,7 @@ while [ $# -gt 0 ]; do
     --domain) DOMAIN_IN=$(printf '%s' "$2" | tr 'A-Z' 'a-z'); DOMAIN_IN=${DOMAIN_IN%.}; shift ;;
     --server-ip) SERVER_IP_IN="$2"; shift ;;
     --console-proxy-port) CONSOLE_PROXY_PORT_IN="$2"; shift ;;
+    --agent-exe) AGENT_EXE_IN="$2"; shift ;;
     --no-console-proxy) NO_CONSOLE_PROXY=1 ;;
     --ntp-server) NTP_SERVERS_IN="$2"; shift ;;
     --no-ntp-server) NO_NTP_SERVER=1 ;;
@@ -320,6 +330,11 @@ if [ -n "$CONSOLE_PROXY_PORT_IN" ]; then
   [ "$ROLE" = all ] || [ "$ROLE" = server ] || die "--console-proxy-port is for --role all or server (the console)"
 fi
 if [ $NO_CONSOLE_PROXY = 1 ]; then CONSOLE_PROXY_PORT=""; else CONSOLE_PROXY_PORT=${CONSOLE_PROXY_PORT_IN:-$(state_get CONSOLE_PROXY_PORT)}; fi
+if [ -n "$AGENT_EXE_IN" ]; then
+  safe_path "$AGENT_EXE_IN" --agent-exe
+  [ -f "$AGENT_EXE_IN" ] && [ ! -L "$AGENT_EXE_IN" ] || die "--agent-exe: $AGENT_EXE_IN is not a regular file"
+  [ "$ROLE" = all ] || [ "$ROLE" = server ] || die "--agent-exe is for --role all or server (the server offers the agent to the PCs)"
+fi
 # Clock options (values end up in timesyncd/chrony files: host names and addresses only).
 [ -z "$NTP_SERVERS_IN" ] || [ $NO_NTP_SERVER = 0 ] || die "--ntp-server and --no-ntp-server exclude each other"
 if [ -n "$NTP_SERVERS_IN" ]; then
@@ -2310,6 +2325,28 @@ PY
         GOOS=$os GOARCH=$arch $GO build -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/agent-dist/$name" ./cmd/pmagent || exit 1
       done ) || die "could not build the agent binaries"
   fi
+  # Once the bank has signed pmagent.exe (--agent-exe), every later run keeps offering a signed copy
+  # or says loudly that it cannot (a new release needs signing again).
+  WANT_SIGNED=$(state_get SIGNED_AGENT_WANTED); WANT_SIGNED=${WANT_SIGNED:-0}
+  if [ -n "$AGENT_EXE_IN" ]; then
+    # The bank's signed copy must be exactly this release's pmagent.exe, only signed.
+    signer=$("$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$AGENT_EXE_IN" 2>&1) \
+      || die "--agent-exe refused: $signer
+     Sign the pmagent.exe of THIS release (console -> Agent setup, or bin/agent-dist/pmagent.exe in the release folder)."
+    cp -f "$AGENT_EXE_IN" "$STAGE/agent-dist/pmagent.exe"
+    SIGNED_AGENT=1 WANT_SIGNED=1
+    ok "Windows agent for the PCs: the bank-signed copy (${signer#same program as the built pmagent.exe, })"
+  elif [ "$WANT_SIGNED" = 1 ] && [ -f "$SRV_DATA/agent-dist/pmagent.exe" ] \
+       && "$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$SRV_DATA/agent-dist/pmagent.exe" >/dev/null 2>&1; then
+    # Same release re-run: keep the signed copy already offered.
+    cp -f "$SRV_DATA/agent-dist/pmagent.exe" "$STAGE/agent-dist/pmagent.exe"
+    SIGNED_AGENT=1
+    ok "Windows agent for the PCs: keeping the bank-signed copy"
+  elif [ "$WANT_SIGNED" = 1 ]; then
+    banner "The PCs used to get a bank-signed pmagent.exe; this release ($AGENT_VER) is offered UNSIGNED, so endpoint" \
+           "security may block it. Download pmagent.exe from the console (Agent setup), sign it (runbook 09) and run" \
+           "this again with --agent-exe FILE."
+  fi
   chmod 0644 "$STAGE/agent-dist/"*
   as_user "$SVC_USER" cp -f --remove-destination "$STAGE/agent-dist/"* "$SRV_DATA/agent-dist/" \
     || die "could not copy the agent binaries to $SRV_DATA/agent-dist"
@@ -2784,6 +2821,8 @@ PUBLIC_MODE=$( [ $PUBLIC_OK = 1 ] && echo "$PUBLIC_MODE" || state_get PUBLIC_MOD
 PUBLIC_NAMES=$( [ $PUBLIC_OK = 1 ] && echo "$PUBLIC_NAMES" || state_get PUBLIC_NAMES )
 CONSOLE_PROXY_PORT=$( [ $IS_SERVER = 1 ] && echo "$CONSOLE_PROXY_PORT" || state_get CONSOLE_PROXY_PORT )
 NTP_SERVERS=$NTP_SERVERS
+SIGNED_AGENT=$SIGNED_AGENT
+SIGNED_AGENT_WANTED=$WANT_SIGNED
 EOF
 chmod 0644 "$STATE_FILE"
 
