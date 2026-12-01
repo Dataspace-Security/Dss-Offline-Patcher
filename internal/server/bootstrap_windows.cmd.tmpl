@@ -179,36 +179,17 @@ goto :service
 echo ==^> Already enrolled: keeping the existing identity and pinned keys
 
 :service
-sc query "%SERVICE%" >nul 2>&1
-if errorlevel 1 goto :installservice
-rem sc qc's own field labels (BINARY_PATH_NAME, etc.) are localized text on a non-English
-rem Windows build, so parsing them is unreliable; the registry value name/type ("ImagePath",
-rem "REG_EXPAND_SZ") never is. windows.ps1 avoids the same trap by reading this structurally
-rem through Get-CimInstance Win32_Service instead of either program's human-readable text.
-rem The value line is "    ImagePath    REG_EXPAND_SZ    <path>" -- unlike sc qc's own
-rem "NAME   : value" lines, there's no colon token to soak up the field-name/value gap, so the
-rem value itself starts at token 3, not token 4: "tokens=2,*" puts the type (unused) in %%P and
-rem everything from token 3 onward -- the quoted path and its arguments, spacing intact -- in %%Q.
-set "BINPATH="
-for /f "tokens=2,*" %%P in ('reg query "HKLM\SYSTEM\CurrentControlSet\Services\%SERVICE%" /v ImagePath 2^>nul ^| findstr /I "ImagePath"') do set "BINPATH=%%Q"
-echo %BINPATH% | findstr /I /C:"%EXE%" >nul 2>&1
-if not errorlevel 1 goto :startservice
-echo ==^> Re-registering the service ^(was: %BINPATH%^)
-"%EXE%" service uninstall >nul
-if errorlevel 1 (
-  echo   x removing the old service failed
+rem Install the service, or repair an existing one in place (program path, automatic start,
+rem restart on failure): this also undoes a "Disabled" start type. Never delete and recreate it:
+rem deleting while the Services window is open leaves it "marked for deletion" (shown as
+rem Disabled) and the computer without an agent until a restart. pmagent exits 3 in that case.
+echo ==^> Installing or repairing the Windows service
+"%EXE%" service install -state-dir "%STATE%" >nul
+if errorlevel 3 (
+  echo   x the %SERVICE% service is marked for deletion ^(Services shows it as Disabled^): close the
+  echo     Services window, Event Viewer and Task Manager, then run this again ^(or restart the computer first^)
   goto :fail
 )
-for /l %%i in (1,1,20) do (
-  sc query "%SERVICE%" >nul 2>&1 || goto :installservice
-  >nul timeout /t 1 /nobreak
-)
-
-:installservice
-sc query "%SERVICE%" >nul 2>&1
-if not errorlevel 1 goto :startservice
-echo ==^> Installing the Windows service
-"%EXE%" service install -state-dir "%STATE%" >nul
 if errorlevel 1 (
   echo   x service install failed
   goto :fail

@@ -167,30 +167,15 @@ func serviceCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		s, err := m.CreateService(serviceName, exe, mgr.Config{
-			DisplayName: "offpatch Endpoint Agent",
-			Description: "Installs approved updates from the internal offpatch server. No internet access.",
-			StartType:   mgr.StartAutomatic,
-		}, "-state-dir", *dir)
+		repaired, err := installOrRepairService(m, exe, *dir)
 		if err != nil {
 			return err
 		}
-		defer s.Close()
-		// Restart on failure: also how a self-upgrade takes effect (the agent
-		// exits non-zero after swapping its binary).
-		if err := s.SetRecoveryActions([]mgr.RecoveryAction{
-			{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
-			{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
-			{Type: mgr.ServiceRestart, Delay: 5 * time.Minute},
-		}, 86400); err != nil {
-			return fmt.Errorf("set recovery actions: %w", err)
+		if repaired {
+			fmt.Println("service repaired (program path, automatic start, restart on failure); start with: sc start", serviceName)
+		} else {
+			fmt.Println("service installed; start with: sc start", serviceName)
 		}
-		// The agent exits cleanly-but-non-zero after a self-upgrade; without
-		// this flag Windows only runs recovery actions on crashes.
-		if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
-			return fmt.Errorf("set failure flag: %w", err)
-		}
-		fmt.Println("service installed; start with: sc start", serviceName)
 	case "uninstall":
 		s, err := m.OpenService(serviceName)
 		if err != nil {
@@ -200,9 +185,89 @@ func serviceCmd(args []string) error {
 		if err := s.Delete(); err != nil {
 			return err
 		}
+		if waitServiceGone(m, 10*time.Second) != nil {
+			fmt.Println("service marked for deletion: Windows removes it once every program that has it open (the Services window, Event Viewer, Task Manager) is closed, or at the next restart")
+			return nil
+		}
 		fmt.Println("service removed")
 	default:
 		return fmt.Errorf("unknown service command %q", args[0])
 	}
 	return nil
+}
+
+// installOrRepairService registers the service, or repairs the existing one
+// in place: program path and arguments, automatic start (also undoing a
+// "Disabled" start type), display name and description. It never deletes
+// the service: deleting while the Services window is open leaves it marked
+// for deletion, and the computer without a working agent until a restart.
+// The restart-on-failure settings are (re)applied either way.
+func installOrRepairService(m *mgr.Mgr, exe, dir string) (repaired bool, err error) {
+	const display = "offpatch Endpoint Agent"
+	const desc = "Installs approved updates from the internal offpatch server. No internet access."
+	s, err := m.OpenService(serviceName)
+	switch {
+	case err == nil:
+		repaired = true
+		cfg, err := s.Config()
+		if err == nil {
+			cfg.BinaryPathName = windows.EscapeArg(exe) + " -state-dir " + windows.EscapeArg(dir)
+			cfg.StartType = mgr.StartAutomatic
+			cfg.DelayedAutoStart = false
+			cfg.DisplayName, cfg.Description = display, desc
+			err = s.UpdateConfig(cfg)
+		}
+		if err != nil {
+			s.Close()
+			if errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+				return true, errMarkedForDelete
+			}
+			return true, fmt.Errorf("repair the existing service: %w", err)
+		}
+	case errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
+		s, err = m.CreateService(serviceName, exe, mgr.Config{DisplayName: display, Description: desc, StartType: mgr.StartAutomatic}, "-state-dir", dir)
+		if errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) || errors.Is(err, windows.ERROR_SERVICE_EXISTS) {
+			return false, errMarkedForDelete
+		}
+		if err != nil {
+			return false, err
+		}
+	case errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE):
+		return false, errMarkedForDelete
+	default:
+		return false, err
+	}
+	defer s.Close()
+	// Restart on failure: also how a self-upgrade takes effect (the agent
+	// exits non-zero after swapping its binary).
+	if err := s.SetRecoveryActions([]mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Minute},
+	}, 86400); err != nil {
+		return repaired, fmt.Errorf("set recovery actions: %w", err)
+	}
+	// The agent exits cleanly-but-non-zero after a self-upgrade; without
+	// this flag Windows only runs recovery actions on crashes.
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return repaired, fmt.Errorf("set failure flag: %w", err)
+	}
+	return repaired, nil
+}
+
+// waitServiceGone waits until the service no longer exists (nil), or the
+// timeout passes (an error: it is still marked for deletion).
+func waitServiceGone(m *mgr.Mgr, timeout time.Duration) error {
+	for deadline := time.Now().Add(timeout); ; time.Sleep(500 * time.Millisecond) {
+		s, err := m.OpenService(serviceName)
+		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return nil
+		}
+		if err == nil {
+			s.Close()
+		}
+		if time.Now().After(deadline) {
+			return errMarkedForDelete
+		}
+	}
 }

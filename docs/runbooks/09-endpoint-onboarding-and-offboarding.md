@@ -67,12 +67,16 @@ Default state directories: Windows `C:\ProgramData\offpatch`, Linux `/var/lib/of
    ```powershell
    .\pmagent.exe enroll -server https://pm.corp.internal:8443 -token enr_… `
      -pubkey bundle.pub -ca ca.pem -root-pubkey root.pub
-   .\pmagent.exe service install       # registers "offpatch-agent", auto start, restart on failure (incl. non-crash)
+   .\pmagent.exe service install       # registers "offpatch-agent" (or repairs an existing one in place): auto start, restart on failure (incl. non-crash)
    sc.exe start offpatch-agent
    ```
 
    Install the binary in a protected location (e.g. `C:\Program Files\offpatch\`) **before**
-   `service install`: the service runs the binary from where `service install` was run.
+   `service install`: the service runs the binary from where `service install` was run. Running
+   `service install` again repairs the existing service (path, Automatic start, recovery actions) and
+   undoes a `Disabled` start type; it never deletes the service. Avoid `service uninstall` while the
+   Services window is open: Windows then keeps the service "marked for deletion" (shown as Disabled)
+   until every program holding it closes or the PC restarts.
 3. **Linux** (root):
 
    ```bash

@@ -81,6 +81,9 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
+		if errors.Is(err, errMarkedForDelete) {
+			os.Exit(exitMarkedForDelete)
+		}
 		os.Exit(1)
 	}
 }

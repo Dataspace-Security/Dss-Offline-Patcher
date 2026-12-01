@@ -89,6 +89,12 @@ func TestWindowsBootstrap(t *testing.T) {
 			t.Fatalf("script lacks %q", want)
 		}
 	}
+	// The service is installed or repaired in place, never deleted and recreated: a
+	// delete while the Services window is open left it "marked for deletion" (shown as
+	// Disabled) and the PC offline (BCCB105004, 1 Dec 2026).
+	if strings.Contains(ps, "service uninstall") || !strings.Contains(ps, "& $Exe service install -state-dir $State") || !strings.Contains(ps, "$LASTEXITCODE -eq 3") {
+		t.Fatal("windows.ps1 must repair the service in place and explain exit code 3 (marked for deletion)")
+	}
 	if c, b := get(exe, tok.Token); c != 200 || string(b) != string(bin) {
 		t.Fatalf("exe: %d", c)
 	}
@@ -179,6 +185,9 @@ func TestWindowsBootstrapCmd(t *testing.T) {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("script lacks %q", want)
 		}
+	}
+	if strings.Contains(cmd, "service uninstall") || !strings.Contains(cmd, `"%EXE%" service install -state-dir "%STATE%"`) || !strings.Contains(cmd, "if errorlevel 3 (") {
+		t.Fatal("windows.cmd must repair the service in place and explain exit code 3 (marked for deletion)")
 	}
 	// cmd has no heredoc: the PEM is written one line at a time with `echo`, not reproduced
 	// verbatim like in windows.ps1's single-quoted block.

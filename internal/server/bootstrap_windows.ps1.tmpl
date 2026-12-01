@@ -119,22 +119,16 @@ try {
     $enrolledNow = $true
   }
 
-  if ($svc) {
-    # A service from an earlier manual install may point at another pmagent.exe.
-    $bin = (Get-CimInstance Win32_Service -Filter "Name='$Service'").PathName
-    if ($bin -notlike "*$Exe*") {
-      Step "Re-registering the service (was: $bin)"
-      & $Exe service uninstall | Out-Null
-      if ($LASTEXITCODE -ne 0) { throw "removing the old service failed (exit code $LASTEXITCODE)" }
-      for ($i = 0; $i -lt 20 -and (Get-Service $Service -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-      $svc = $null
-    }
+  # Install the service, or repair an existing one in place (program path, automatic start,
+  # restart on failure): this also undoes a "Disabled" start type. Never delete and recreate:
+  # deleting while the Services window is open leaves it "marked for deletion" (shown as
+  # Disabled) and the computer without an agent until a restart.
+  if ($svc) { Step 'Repairing the Windows service' } else { Step 'Installing the Windows service' }
+  & $Exe service install -state-dir $State | Out-Null
+  if ($LASTEXITCODE -eq 3) {
+    throw 'The offpatch-agent service is marked for deletion (Services shows it as Disabled): close the Services window, Event Viewer and Task Manager, then run this command again (or restart the computer first).'
   }
-  if (-not $svc) {
-    Step 'Installing the Windows service'
-    & $Exe service install -state-dir $State | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "service install failed (exit code $LASTEXITCODE)" }
-  }
+  if ($LASTEXITCODE -ne 0) { throw "service install failed (exit code $LASTEXITCODE)" }
   Start-Service $Service
 } catch {
   if ($previous -and -not $enrolledNow) {
