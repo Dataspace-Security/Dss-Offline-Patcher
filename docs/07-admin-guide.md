@@ -362,6 +362,7 @@ and the `metrics_token` for `GET /metrics` are unchanged.
 | `acquisition_stale` | warning | No acquisition status report for `acquisition_stale_after` (default 3 h on a single server, i.e. three missed hourly runs; 26 h in the two-machine layout, where reports arrive with carried files). Check `systemctl status offpatch-acquire.timer offpatch-acquire.service` |
 | `intel_stale` | warning | The update intelligence is more than 8 days old: what the console says is missing may be out of date; ask the acquisition team |
 | `cert_expiring` | warning | An endpoint's client certificate expires within 14 days and has not been renewed (agent offline?) |
+| `clock_offset` | warning | An authenticator code was refused that matches a time minutes or hours away from the server's clock: the server's clock or time zone (or a user's phone clock) is probably wrong. Check `timedatectl` and give the server an internal NTP source |
 | `exception_expiring` | info | An active exception expires within 7 days |
 
    An identical alert (same kind and object) is not raised again while one is open. Alerts about
@@ -1233,6 +1234,7 @@ Notes:
 | Approve / deploy an agent version returns 403 `agent versions are managed by the vendor (super admin)` | Agent packages (`offpatch-agent-*`) are the vendor's | The super admin approves and deploys them. |
 | Every call returns 403 `mfa_enrollment_required` | First sign-in of a bank user without an authenticator | Enrol the authenticator app (the console shows the QR code). |
 | Code refused: "wrong or expired code" | Wrong code, a code already used, the phone clock is off, or the account is locked | Wait for the next code; check the phone's time; use a recovery code; or ask an admin to **Reset MFA**. |
+| Code refused: "Time-zone or clock error: … the server's clock is about N min / N h behind (ahead of) your authenticator app" | The code is right for another time: the server's clock or time zone is wrong (whole hours, e.g. 5 h 30 min, usually means the server shows local time but treats it as UTC), or the phone's clock is set by hand. Codes are accepted only within ±30 s | On the server: `timedatectl`; fix the time zone (`sudo timedatectl set-timezone Asia/Kolkata`) or clock, and configure an internal NTP source. On the phone: set the time automatically. Then use a new code. |
 | Every call returns 403 `password_change_required` | Signed in with a temporary password | Change the password (the console shows the form). |
 | Sign-in says "wrong email or password" with the right password | Account locked for this address after 5 wrong passwords (or everywhere after 50 from many addresses; 15 min), or a typo in the email | Wait, or ask an admin to **Enable** / **Reset password**. |
 | "Too many wrong codes: two-step sign-in is locked" | 5 wrong authenticator codes in a row (15 min, doubling each time); alert `auth.mfa_locked` | Wait, or ask an admin to **Enable** the user after checking with them; if they did not cause it, have the password changed. |

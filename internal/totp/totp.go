@@ -85,6 +85,36 @@ func Verify(secret []byte, code string, now time.Time, lastStep int64) (int64, b
 	return 0, false
 }
 
+// MaxOffsetSteps bounds Offset's search: 14 hours either side, enough for
+// any time-zone mistake (UTC offsets run from -12 to +14 hours).
+const MaxOffsetSteps = 14 * 3600 / Period
+
+// Offset is for diagnosis only, never for accepting a code: when code is
+// wrong for the steps Verify accepts, it looks for the nearest step within
+// ±maxSteps where it would be right, and returns how many seconds the
+// authenticator's clock is ahead of now (negative: behind). A match far
+// from now almost always means the server's (or phone's) clock or time zone
+// is wrong. A mistyped code matches some step by chance about once in 300
+// tries, so callers word the result as likely, not certain.
+func Offset(secret []byte, code string, now time.Time, maxSteps int64) (int64, bool) {
+	code = strings.ReplaceAll(strings.TrimSpace(code), " ", "")
+	if len(code) != Digits {
+		return 0, false
+	}
+	cur := Step(now)
+	for k := int64(Skew + 1); k <= maxSteps; k++ {
+		for _, s := range [2]int64{cur + k, cur - k} {
+			if s < 0 {
+				continue
+			}
+			if subtle.ConstantTimeCompare([]byte(HOTP(secret, uint64(s), Digits)), []byte(code)) == 1 {
+				return (s - cur) * Period, true
+			}
+		}
+	}
+	return 0, false
+}
+
 // URI is the otpauth:// URI for a QR code: label "<issuer>:<account>".
 func URI(issuer, account, secretB32 string) string {
 	label := url.PathEscape(issuer) + ":" + url.PathEscape(account)

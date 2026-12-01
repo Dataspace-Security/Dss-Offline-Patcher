@@ -19,10 +19,50 @@ function codeError(e: unknown): string {
       ? "Too many wrong codes: two-step sign-in is locked for a while (15 minutes, longer if it happens again). Try later or ask an administrator to unlock your account."
       : "Too many attempts. Wait a few minutes and try again.";
   }
+  if (e instanceof ApiError) {
+    const clock = clockMessage(e.message);
+    if (clock) return clock;
+  }
   if (e instanceof ApiError && /wrong or expired code/i.test(e.message)) {
     return "That code is not right. Use the newest code (each code works once). After 3 wrong codes you sign in again with your password; after 5 in a row two-step sign-in is locked for 15 minutes.";
   }
   return errMsg(e);
+}
+
+/** "5 h 30 min", "7 min". */
+function fmtOffset(sec: number): string {
+  const m = Math.round(Math.abs(sec) / 60);
+  if (m < 60) return `${m} min`;
+  return m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+/**
+ * Server: "wrong or expired code (server clock offset <s>s; server time <RFC 3339>)" when the code
+ * matches another time (store.ClockOffsetError): the server's clock or time zone, or the phone's
+ * clock, is wrong. The code is still refused.
+ */
+export function clockMessage(msg: string): string | null {
+  const m = /server clock offset (-?\d+)s; server time (\S+?)\)/.exec(msg);
+  if (!m) return null;
+  const off = Number(m[1]); // authenticator ahead of the server (negative: behind)
+  const server = new Date(m[2]);
+  const at = Number.isNaN(server.getTime())
+    ? m[2]
+    : `${server.toISOString().slice(0, 16).replace("T", " ")} UTC (${server.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} in this computer's time zone)`;
+  const dir = off > 0 ? "behind" : "ahead of";
+  // Time zones are whole or quarter hours apart: a gap of 30 min or more within a few minutes of
+  // that is almost always a wrong time zone (local time stored as UTC), not a drifting clock.
+  const abs = Math.abs(off);
+  const quarter = 15 * 60;
+  const zone = abs >= 30 * 60 && Math.abs(abs - Math.round(abs / quarter) * quarter) <= 3 * 60;
+  return (
+    `Time-zone or clock error: the code is not accepted because the server's clock is about ${fmtOffset(off)} ${dir} your authenticator app. ` +
+    `Server time: ${at}. ` +
+    (zone
+      ? "A difference of whole or half hours like this usually means the server's time zone is set wrong (its clock shows local time but treats it as UTC). "
+      : "") +
+    "Ask the server administrator to correct the server's clock and time zone (timedatectl), and check that your phone sets its time automatically. Then try again with a new code."
+  );
 }
 
 /** 401 "sign-in expired; enter your email and password again": the pre-auth step timed out. */

@@ -150,11 +150,18 @@ func TestMFALockout(t *testing.T) {
 	mkUser(t, s, byAdmin, "ivy@bank.example", RoleViewer)
 	sec, codes, _ := enrol(t, s, "ivy@bank.example")
 	*now = now.Add(time.Minute)
+	// Wrong for every time within reach, so no clock_offset alert either.
 	badCode := func() string {
-		if totp.Code(sec, *now) == "000000" {
-			return "111111"
+		for _, c := range []string{"000000", "111111", "222222", "333333", "444444"} {
+			if _, ok := totp.Verify(sec, c, *now, -1); ok {
+				continue
+			}
+			if _, ok := totp.Offset(sec, c, *now, totp.MaxOffsetSteps); !ok {
+				return c
+			}
 		}
-		return "000000"
+		t.Fatal("no bad code")
+		return ""
 	}
 	// 4 wrong codes, a correct password, 1 more wrong code: locked.
 	for i := 0; i < MaxMFAFailures-1; i++ {

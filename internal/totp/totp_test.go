@@ -66,3 +66,21 @@ func TestSecretAndURI(t *testing.T) {
 		t.Fatalf("uri %s", got)
 	}
 }
+
+func TestOffset(t *testing.T) {
+	sec := []byte("12345678901234567890")
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	if off, ok := Offset(sec, Code(sec, now.Add(5*time.Hour+30*time.Minute)), now, MaxOffsetSteps); !ok || off != 19800 {
+		t.Fatalf("+5:30: %d %v", off, ok)
+	}
+	if off, ok := Offset(sec, Code(sec, now.Add(-7*time.Minute)), now, MaxOffsetSteps); !ok || off != -420 {
+		t.Fatalf("-7 min: %d %v", off, ok)
+	}
+	// Outside the search window: not found (fixed secret, so deterministic).
+	if off, ok := Offset(sec, Code(sec, now.Add(20*time.Hour)), now, 4); ok {
+		t.Fatalf("outside ±4 steps: %d", off)
+	}
+	if _, ok := Offset(sec, "12345", now, MaxOffsetSteps); ok {
+		t.Fatal("short code")
+	}
+}

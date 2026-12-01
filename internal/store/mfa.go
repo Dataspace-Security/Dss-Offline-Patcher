@@ -214,8 +214,15 @@ func (s *Store) MFAEnrollConfirm(ctx context.Context, email, code, sessionToken 
 	}
 	step, ok := totp.Verify(secret, code, s.Now(), 0)
 	if !ok {
-		s.Audit(ctx, Ev{Actor: "user:" + email, Action: "auth.mfa_failed", ObjectType: "user", ObjectID: email, Failure: true,
-			Details: map[string]any{"stage": "enrolment"}})
+		details := map[string]any{"stage": "enrolment"}
+		co := s.clockOffset(ctx, secret, code)
+		if co != nil {
+			details["clock_offset_seconds"] = co.OffsetSeconds
+		}
+		s.Audit(ctx, Ev{Actor: "user:" + email, Action: "auth.mfa_failed", ObjectType: "user", ObjectID: email, Failure: true, Details: details})
+		if co != nil {
+			return nil, co
+		}
 		return nil, Errf(ErrInvalid, "%s", ErrBadMFACode.Error())
 	}
 	codes := make([]string, RecoveryCodes)
@@ -300,14 +307,21 @@ func (s *Store) LoginMFA(ctx context.Context, email, code, recovery string, ttl 
 		var ok bool
 		if step, ok = totp.Verify(secret, code, s.Now(), last); !ok {
 			reason := "wrong code"
+			var co *ClockOffsetError
 			if _, any := totp.Verify(secret, code, s.Now(), -1); any {
 				reason = "code already used"
+			} else if co = s.clockOffset(ctx, secret, code); co != nil {
+				reason = fmt.Sprintf("wrong code (matches a time %ds away: clock or time zone wrong?)", co.OffsetSeconds)
 			}
 			locked, err := s.recordMFAFailure(ctx, email, "mfa code")
 			if err != nil {
 				return PasswordLogin{}, err
 			}
-			return fail(reason, locked)
+			res, err := fail(reason, locked)
+			if co != nil && !locked {
+				return res, co
+			}
+			return res, err
 		}
 	}
 	// The code is spent before the session exists (a concurrent replay of
@@ -433,8 +447,15 @@ func (s *Store) DisableOwnMFA(ctx context.Context, email, role, code string) err
 		} else if locked {
 			return ErrMFALocked
 		}
-		s.Audit(ctx, Ev{Actor: "user:" + email, Action: "auth.mfa_failed", ObjectType: "user", ObjectID: email, Failure: true,
-			Details: map[string]any{"stage": "disable"}})
+		details := map[string]any{"stage": "disable"}
+		co := s.clockOffset(ctx, secret, code)
+		if co != nil {
+			details["clock_offset_seconds"] = co.OffsetSeconds
+		}
+		s.Audit(ctx, Ev{Actor: "user:" + email, Action: "auth.mfa_failed", ObjectType: "user", ObjectID: email, Failure: true, Details: details})
+		if co != nil {
+			return co
+		}
 		return Errf(ErrInvalid, "%s", ErrBadMFACode.Error())
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {

@@ -93,9 +93,15 @@ func TestMFASignInAPI(t *testing.T) {
 		t.Fatalf("recovery code reused: %d %s", w.Code, w.Body)
 	}
 	// At most mfaPreAuthTries codes per password step.
-	bad := "000000"
-	if bad == totp.Code(sec, time.Now()) || bad == totp.Code(sec, time.Now().Add(30*time.Second)) {
-		bad = "999999"
+	// Wrong at every time within reach (not even a clock offset).
+	bad := ""
+	for _, c := range []string{"000000", "999999", "111111", "222222"} {
+		_, now := totp.Verify(sec, c, time.Now(), -1)
+		_, near := totp.Verify(sec, c, time.Now().Add(30*time.Second), -1)
+		if _, off := totp.Offset(sec, c, time.Now(), totp.MaxOffsetSteps+2); !now && !near && !off {
+			bad = c
+			break
+		}
 	}
 	if w := mfa(map[string]string{"code": bad}, pre); w.Code != 401 || errBody(w) != "wrong or expired code" {
 		t.Fatalf("second try: %d %s", w.Code, w.Body)

@@ -209,7 +209,12 @@ func (s *Server) mfaLogin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, fmt.Sprintf("sign-in expired after %d wrong codes; enter your email and password again", mfaPreAuthTries))
 			return
 		}
-		writeErr(w, http.StatusUnauthorized, "wrong or expired code")
+		msg := "wrong or expired code"
+		var co *store.ClockOffsetError
+		if errors.As(err, &co) {
+			msg = co.Error() // adds the clock offset the console explains
+		}
+		writeErr(w, http.StatusUnauthorized, msg)
 		return
 	case errors.Is(err, store.ErrMFALocked):
 		s.preAuth.done(pa.Nonce)

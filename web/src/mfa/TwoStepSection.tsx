@@ -5,7 +5,7 @@ import { fetchMe } from "../components/SignIn";
 import { ErrorBanner, Modal, Pill } from "../components/ui";
 import { useLoad } from "../util";
 import { CodeInput } from "./CodeInput";
-import { MfaSetupFlow } from "./MfaScreens";
+import { clockMessage, MfaSetupFlow } from "./MfaScreens";
 import { disableMfa } from "./mfaApi";
 
 /**
@@ -64,7 +64,7 @@ function TurnOffModal({ onClose, onDone }: { onClose: () => void; onDone: () => 
       await disableMfa(c);
       await onDone();
     } catch (e) {
-      setError(errMsg(e));
+      setError(clockMessage(errMsg(e)) ?? errMsg(e));
       setCode("");
       setBusy(false);
     }
