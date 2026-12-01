@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"sync"
@@ -94,6 +95,11 @@ type liveProgress struct {
 	mu                      sync.Mutex
 	stage                   string
 	kick                    chan struct{} // stage changed: send now
+	// onStop is called (once) when the server answers a progress heartbeat
+	// with "stop": the deployment was cancelled or paused, or the target needs
+	// no work any more. The download is then aborted.
+	onStop   func(reason string)
+	stopOnce sync.Once
 }
 
 func newLive(as store.Assignment, stage string, done, total int64) *liveProgress {
@@ -172,9 +178,48 @@ func (c countingWriter) Write(p []byte) (int, error) {
 // heartbeat sends one heartbeat (with optional progress), bounded by
 // heartbeatTimeout.
 func (a *Agent) heartbeat(ctx context.Context, p *Progress) error {
+	_, err := a.heartbeatStop(ctx, p)
+	return err
+}
+
+// heartbeatReply: a server answers a progress heartbeat with "stop" when the
+// agent should not go on with that target (servers before 0.10.19 answer 204
+// with no body).
+type heartbeatReply struct {
+	Stop   bool   `json:"stop"`
+	Reason string `json:"reason"`
+}
+
+// heartbeatStop sends one heartbeat and returns why the server wants the
+// target in p stopped ("" = carry on, or no progress sent).
+func (a *Agent) heartbeatStop(ctx context.Context, p *Progress) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
 	defer cancel()
-	return a.do(ctx, "POST", "/api/agent/heartbeat", heartbeatBody{Progress: p}, nil)
+	var rep heartbeatReply
+	err := a.do(ctx, "POST", "/api/agent/heartbeat", heartbeatBody{Progress: p}, &rep)
+	if errors.Is(err, io.EOF) {
+		err = nil // 204: nothing to say
+	}
+	if err != nil || !rep.Stop || p == nil {
+		return "", err
+	}
+	if rep.Reason == "" {
+		rep.Reason = "stopped by the server"
+	}
+	return rep.Reason, nil
+}
+
+// stopReason asks the server once whether the target is still wanted, right
+// before the installer starts (a cancel may land after the last progress
+// heartbeat). An unreachable server is not a stop: the assignment was valid.
+func (a *Agent) stopReason(ctx context.Context, as store.Assignment, size int64) string {
+	p := Progress{DeploymentID: as.DeploymentID, PackageID: as.PackageID, Stage: stageVerifying, Pct: -1, BytesDone: size, BytesTotal: size}
+	why, err := a.heartbeatStop(ctx, &p)
+	if err != nil {
+		a.log.Debug("pre-install check failed; installing", "err", err)
+		return ""
+	}
+	return why
 }
 
 // keepAliveEvery: heartbeats while busy are at most a minute apart, whatever
@@ -209,7 +254,11 @@ func (a *Agent) keepAlive(ctx context.Context, lp *liveProgress) (stop func()) {
 			lastStage = s.Stage
 			p = &s
 		}
-		if err := a.heartbeat(ctx, p); err != nil && ctx.Err() == nil {
+		why, err := a.heartbeatStop(ctx, p)
+		if why != "" && lp != nil && lp.onStop != nil {
+			lp.stopOnce.Do(func() { lp.onStop(why) })
+		}
+		if err != nil && ctx.Err() == nil {
 			if p != nil {
 				a.log.Debug("progress heartbeat failed", "stage", p.Stage, "err", err)
 			} else {

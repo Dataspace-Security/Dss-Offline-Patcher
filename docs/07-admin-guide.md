@@ -493,9 +493,9 @@ pmserver after changing these.
 | Action | Who | Rules |
 |---|---|---|
 | Advance | user | Deployment `active`, not on the last ring, and no target in the current ring is `downloading`/`downloaded`/`installing`. Failed targets do **not** block advance; look at them first. Reason optional. |
-| Pause | user | From `active`. Reason required. Agents get no new assignments. An agent that already received an assignment may still be working on it; content downloads it starts after the pause are refused, so such a target can show `failed`. |
+| Pause | user | From `active`. Reason required. Agents get no new assignments. Agents 0.10.3+ stop a download already running within about a minute (the partial file is kept, so it resumes after **Resume**) and do not start the installer; an installer already running finishes. Older agents finish what they received; downloads they start after the pause are refused, so such a target can show `failed`. |
 | Resume | user | From `paused`. Reason required. Resuming does not immediately re-pause; only a **new** failure re-evaluates the threshold. |
-| Cancel | user | From `pending_approval`, `active` or `paused`. Reason required. Final. Targets of cancelled deployments no longer count in endpoint status or compliance reports. |
+| Cancel | user | From `pending_approval`, `active` or `paused`. Reason required. Final. Agents 0.10.3+ stop a download in progress within about a minute and do not start the installer; an installer already running finishes (interrupting it could leave a half-applied update). Older agents (0.10.2 and earlier) finish the download and install: upgrade the agents. Targets of cancelled deployments no longer count in endpoint status or compliance reports. |
 
 Pilot gate before advancing: every pilot target is `verified`, `not_applicable` or `exception`;
 failures explained; health checks `ok`; pilot owners have confirmed their applications work.
@@ -1158,6 +1158,7 @@ only after their result is recorded.
 | `manifest verification failed: manifest signed by untrusted key …` | Agent does not have the bundle key: enrolled with the wrong `bundle.pub`, or key was rotated and the agent has no root key | Re-enroll with the right keys and `-root-pubkey`. |
 | `manifest signed by revoked key` | Key revoked as compromised | Expected. See runbook 04. |
 | Windows endpoint goes `offline` right after an agent upgrade target reached `installed` | The service stopped after the self-upgrade and Windows did not restart it. Only services installed by an older `pmagent service install` or MSI lack the "restart on non-crash failure" flag | `sc.exe failureflag offpatch-agent 1` and `sc.exe start offpatch-agent`. See runbook 08. |
+| Windows endpoint `offline`; Services shows **offpatch Endpoint Agent** as **Disabled** | Either the service was deleted while the Services window (or Event Viewer, Task Manager) had it open, so Windows keeps it "marked for deletion" (`reg query HKLM\SYSTEM\CurrentControlSet\Services\offpatch-agent /v DeleteFlag` shows `0x1`); or a person, Group Policy or security software set it to Disabled (System log event 7040 names the account). The agent never disables its own service | Marked for deletion: close those windows (or restart the PC), then run the enrollment command again. Disabled by someone: find out why, then run the enrollment command again (agents 0.10.3+ repair the service in place) or `sc config offpatch-agent start= auto` and `sc start offpatch-agent`. |
 | `download/verify failed: content does not match signed manifest … possible tampering` | Repository file differs from the signed hash | Security incident. Do not work around it. Check `<data_dir>/repository` integrity; restore from backup. |
 
 ### 8.3 Target stuck in `pending`

@@ -836,14 +836,32 @@ func (a *Agent) process(ctx context.Context, as store.Assignment, f Facts, inv [
 	}
 	// 4. Download (resumable) and verify against the signed hash.
 	a.report(ctx, as, "downloading", 0, fmt.Sprintf("%d bytes", pkg.File.Size))
+	// A cancel, pause or exception while downloading stops it: the server
+	// says so in its answer to a progress heartbeat (at least once a minute).
+	dctx, stopDownload := context.WithCancelCause(ctx)
+	defer stopDownload(nil)
 	file, err := func() (string, error) {
 		lp := newLive(as, stageDownloading, 0, pkg.File.Size)
+		lp.onStop = func(why string) { stopDownload(&stoppedError{why}) }
 		defer a.keepAlive(ctx, lp)() // large downloads over slow links take a while too
-		return a.download(ctx, as, pkg, lp)
+		return a.download(dctx, as, pkg, lp)
 	}()
+	var stopped *stoppedError
+	if errors.As(context.Cause(dctx), &stopped) {
+		// Nothing to report: the server already knows (it asked). The partial
+		// file is kept, so a resumed deployment continues where this stopped.
+		log.Info("download stopped by the server; not installing", "reason", stopped.reason)
+		return
+	}
 	if err != nil {
 		log.Error("download failed", "err", err)
 		a.report(ctx, as, "failed", -1, "download/verify failed: "+err.Error())
+		return
+	}
+	// Last check before the installer starts (it is never interrupted once
+	// running): a cancel after the last heartbeat still stops the install.
+	if why := a.stopReason(ctx, as, pkg.File.Size); why != "" {
+		log.Info("install not started: stopped by the server", "reason", why)
 		return
 	}
 	a.report(ctx, as, "downloaded", 0, "sha256 verified "+pkg.File.SHA256[:16])
@@ -1248,3 +1266,9 @@ func (a *Agent) applyTrust(s trust.Signed) error {
 	a.log.Info("trust document applied", "sequence", doc.Sequence, "keys", len(keys), "revoked", len(revoked))
 	return nil
 }
+
+// stoppedError: the server stopped a target the agent was working on
+// (deployment cancelled or paused, or the target needs no work any more).
+type stoppedError struct{ reason string }
+
+func (e *stoppedError) Error() string { return "stopped by the server: " + e.reason }

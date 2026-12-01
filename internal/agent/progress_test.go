@@ -6,11 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -401,5 +406,66 @@ func TestNextCheckinHintAndWaitingReboot(t *testing.T) {
 	defer h.mu.Unlock()
 	if hb := h.hbs[0]; hb.PackageID != "p" || hb.Pct != -1 || hb.BytesTotal != 42 {
 		t.Fatalf("waiting_reboot progress: %+v", hb)
+	}
+}
+
+// The server answers a progress heartbeat with "stop" (deployment cancelled):
+// the download is aborted, its partial file kept, and the pre-install check
+// says stop too. A 204 (or an unreachable server) means carry on.
+func TestServerStopAbortsDownload(t *testing.T) {
+	shortCadence(t, 20*time.Millisecond, time.Second)
+	var stopNow atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/agent/heartbeat":
+			if stopNow.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"stop":true,"reason":"deployment cancelled"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasPrefix(r.URL.Path, "/api/agent/content/"):
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(200)
+			w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done() // a slow link: the rest never comes
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	a := testAgent(t, &fakePlat{}, srv)
+	sha := strings.Repeat("b", 64)
+	as := store.Assignment{DeploymentID: "d", PackageID: "p", URL: "/api/agent/content/" + sha}
+	p := manifest.Package{File: manifest.FileRef{Name: "payload/x.msu", Size: 1000, SHA256: sha}}
+
+	if why := a.stopReason(context.Background(), as, 1000); why != "" {
+		t.Fatalf("204 means carry on: %q", why)
+	}
+	dctx, stopDownload := context.WithCancelCause(context.Background())
+	lp := newLive(as, stageDownloading, 0, 1000)
+	lp.onStop = func(why string) { stopDownload(&stoppedError{why}) }
+	stop := a.keepAlive(context.Background(), lp)
+	time.AfterFunc(100*time.Millisecond, func() { stopNow.Store(true) })
+	start := time.Now()
+	_, err := a.download(dctx, as, p, lp)
+	stop()
+	var se *stoppedError
+	if err == nil || !errors.As(context.Cause(dctx), &se) || se.reason != "deployment cancelled" {
+		t.Fatalf("download not stopped by the server: err=%v cause=%v", err, context.Cause(dctx))
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("stop took too long")
+	}
+	if fi, err := os.Stat(filepath.Join(a.dir, "cache", sha+".msu.part")); err != nil || fi.Size() != int64(len("partial")) {
+		t.Fatalf("partial download must be kept for a resumed deployment: %v", err)
+	}
+	if why := a.stopReason(context.Background(), as, 1000); why != "deployment cancelled" {
+		t.Fatalf("pre-install check: %q", why)
+	}
+	srv.Close()
+	if why := a.stopReason(context.Background(), as, 1000); why != "" {
+		t.Fatalf("unreachable server must not stop an install: %q", why)
 	}
 }

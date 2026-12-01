@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -134,4 +135,30 @@ func (s *Store) nextCheckin(ctx context.Context, tx *sql.Tx, e Endpoint, assigne
 		}
 	}
 	return 0, rows.Err()
+}
+
+// TargetStop says why an agent still working on a target should stop before
+// it installs ("" = carry on): the deployment is no longer active (cancelled,
+// paused, completed, rejected) or the target needs no work any more
+// (exception, not applicable, verified, rolled back). Agents ask through
+// their progress heartbeats while downloading and once more before the
+// installer starts; a running installer is never interrupted.
+func (s *Store) TargetStop(ctx context.Context, endpointID, deploymentID, packageID string) (string, error) {
+	var dstate, tstate string
+	err := s.db.QueryRowContext(ctx, `SELECT d.state, t.state FROM targets t JOIN deployments d ON d.deployment_id=t.deployment_id
+		WHERE t.endpoint_id=? AND t.deployment_id=? AND t.package_id=?`, endpointID, deploymentID, packageID).Scan(&dstate, &tstate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if dstate != "active" {
+		return "deployment " + dstate, nil
+	}
+	switch tstate {
+	case "exception", "not_applicable", "verified", "rolled_back":
+		return "target is " + tstate, nil
+	}
+	return "", nil
 }

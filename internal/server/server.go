@@ -1153,6 +1153,19 @@ func (s *Server) agentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		if ok { // progress for deployments the endpoint is not in is ignored
 			s.progress.put(eid, *p)
+			// Tell an agent still downloading (or about to install) that the
+			// deployment was cancelled or paused, or the target needs no work:
+			// it aborts the download and does not start the installer.
+			// Agents before 0.10.3 ignore this answer.
+			why, err := s.store.TargetStop(r.Context(), eid, p.DeploymentID, p.PackageID)
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			if why != "" {
+				writeJSON(w, http.StatusOK, map[string]any{"stop": true, "reason": why})
+				return
+			}
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
