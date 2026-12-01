@@ -117,6 +117,11 @@ func New(cfg *Config, st *store.Store, rp *repo.Repo, ui fs.FS, log *slog.Logger
 		}
 	}
 	if cfg.PKIDir != "" {
+		// A CA created while the clock was ahead is replaced once the clock
+		// is synchronized (any start of pmserver; the installer does the same).
+		if _, err := replaceFutureCA(cfg.PKIDir, time.Now(), log); err != nil {
+			log.Error("could not replace the future-dated CA", "err", err)
+		}
 		ca, err := pki.Load(cfg.PKIDir)
 		if err != nil {
 			return nil, fmt.Errorf("load PKI from %s: %w", cfg.PKIDir, err)
@@ -167,7 +172,17 @@ func (s *Server) TLSConfig() *tls.Config {
 
 func (s *Server) internalTLSConfig() *tls.Config {
 	pool := x509.NewCertPool()
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool}
+	// Client certificates are requested and checked by verifyClientCert (not
+	// by crypto/tls): it also accepts this CA's endpoint certificates that
+	// start in the future because the server's clock was ahead when it issued
+	// them. A certificate that does not verify still fails the handshake.
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert, ClientCAs: pool,
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) == 0 {
+				return nil // browsers present none
+			}
+			return s.verifyClientCert(raw)
+		}}
 	if s.ca == nil {
 		return cfg
 	}
@@ -568,7 +583,7 @@ func (s *Server) requireAgent(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var id string
 		switch {
-		case r.TLS != nil && len(r.TLS.VerifiedChains) > 0:
+		case r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && s.verifyClientCert(rawCerts(r.TLS.PeerCertificates)) == nil:
 			// mTLS: the verified client certificate names the endpoint, and its
 			// serial must be the endpoint's current one (renewed or retired
 			// certificates stop working).
@@ -1358,4 +1373,12 @@ func (s *Server) packageNeeds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, v.needs)
+}
+
+func rawCerts(cs []*x509.Certificate) [][]byte {
+	out := make([][]byte, len(cs))
+	for i, c := range cs {
+		out[i] = c.Raw
+	}
+	return out
 }

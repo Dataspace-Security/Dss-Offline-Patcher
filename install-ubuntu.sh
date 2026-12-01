@@ -2111,9 +2111,29 @@ if [ $IS_SERVER = 1 ]; then
     fi
     st=$(cert_start "$ETC/pki/ca.pem")
     if [ -f "$ETC/pki/ca.pem" ] && [ "$st" -gt $((now_s + 300)) ]; then
-      banner "The internal CA is valid only from $(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC'): it was created while this machine's clock" \
-             "was ahead. Endpoints and browsers refuse everything it signed until then. Do NOT replace it while agents are" \
-             "enrolled (they trust this CA): fix the clock (--ntp-server, or --timezone/--set-time) and wait until that time."
+      if ntp_synced; then
+        # The clock is right now (synchronized), so this CA really starts in the future: no endpoint
+        # or browser with a correct clock has ever accepted it, and nothing can depend on it. Replace
+        # it (kept aside); endpoints enroll again with the console's enrollment command, which
+        # notices the new CA by itself (pmagent same-ca).
+        ca_from=$(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC')
+        aside="$ETC/pki.future-dated-$(date -u +%Y%m%dT%H%M%SZ)"
+        cp -a "$ETC/pki" "$aside"
+        rm -f "$ETC/pki/ca.pem" "$ETC/pki/ca.key" "$ETC/pki/server.pem" "$ETC/pki/server.key"
+        if as_user "$SVC_USER" "$PREFIX/bin/pmserver" init-pki -dir "$ETC/pki" -hosts "$HOSTS" >/dev/null; then
+          banner "The internal CA was created while this machine's clock was ahead (valid only from $ca_from)," \
+                 "so no endpoint could connect. It was REPLACED by a new CA (the old one is kept in $aside)." \
+                 "On each PC run the console's enrollment command again (Endpoints -> Create enrollment token):" \
+                 "it notices the new CA and enrolls the PC afresh. Then retire the PCs' old entries in the console."
+        else
+          rm -rf "$ETC/pki"; mv "$aside" "$ETC/pki"
+          warn "could not create a new internal CA; the previous one is back in place (valid only from $ca_from)"
+        fi
+      else
+        banner "The internal CA is valid only from $(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC'): it was created while this machine's clock" \
+               "was ahead, or this machine's clock is now behind. Endpoints and browsers refuse everything it signed until then." \
+               "The clock is not synchronized, so the CA is NOT replaced: fix the clock (--ntp-server, or --timezone/--set-time) and run this again."
+      fi
     fi
   fi
   if [ -d "$ETC/pki" ]; then

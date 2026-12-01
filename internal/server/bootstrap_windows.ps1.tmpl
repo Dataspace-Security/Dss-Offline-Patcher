@@ -84,6 +84,26 @@ try {
     (Get-Service $Service).WaitForStatus('Stopped', '00:00:30')
   }
   Move-Item -Force -LiteralPath $new -Destination $Exe
+{{- if .CA}}
+
+  if ($enrolled) {
+    # The server's CA was replaced (e.g. one created while its clock was ahead): an identity pinned
+    # to the old CA can never connect again, so enroll this computer afresh, keeping the old one aside.
+    $caNow = Join-Path $Dir 'ca.pem'
+    [IO.File]::WriteAllText($caNow, @'
+{{.CA}}
+'@)
+    & $Exe same-ca -state-dir $State -ca $caNow | Out-Null
+    if ($LASTEXITCODE -eq 10) {
+      $aside = "$State.previous-" + (Get-Date -Format 'yyyyMMddHHmmss')
+      Write-Warning "the server has a new certificate authority (CA) and this computer trusts the old one: enrolling it again (previous identity kept in $aside)"
+      Move-Item -LiteralPath $State -Destination $aside
+      $previous = $aside
+      Secure-Dir $State
+      $enrolled = $false
+    }
+  }
+{{- end}}
 
   if ($enrolled) {
     Step 'Already enrolled: keeping the existing identity and pinned keys'

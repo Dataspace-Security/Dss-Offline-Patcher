@@ -145,6 +145,27 @@ if errorlevel 1 (
   goto :fail
 )
 
+{{if .CA -}}
+rem The server's CA was replaced (e.g. one created while its clock was ahead): an identity pinned
+rem to the old CA can never connect again, so enroll this computer afresh, keeping the old one
+rem aside. pmagent same-ca exits 10 only when the pinned CA differs (0 same, 2 cannot tell).
+if not "%ENROLLED%"=="1" goto :afterca
+"%EXE%" same-ca -state-dir "%STATE%" -ca "%CAFILE%" >nul 2>&1
+if errorlevel 11 goto :afterca
+if not errorlevel 10 goto :afterca
+echo   ! the server has a new certificate authority ^(CA^) and this computer trusts the old one: enrolling it again
+set "ASIDE=%STATE%.previous-%RANDOM%%RANDOM%"
+move /y "%STATE%" "%ASIDE%" >nul
+if errorlevel 1 (
+  echo   x could not move aside the previous identity at %STATE%
+  goto :fail
+)
+set "PREVIOUS=%ASIDE%"
+call :SecureDir "%STATE%"
+if errorlevel 1 goto :fail
+set "ENROLLED=0"
+:afterca
+{{end -}}
 if "%ENROLLED%"=="1" goto :alreadyenrolled
 
 echo ==^> Writing the pinned signing keys{{if .CA}} and server CA{{end}}

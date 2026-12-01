@@ -60,6 +60,8 @@ func main() {
 		err = serviceCmd(os.Args[2:])
 	case "restart-service":
 		err = restartServiceCmd(os.Args[2:])
+	case "same-ca":
+		os.Exit(sameCA(os.Args[2:]))
 	case "secure-state-dir":
 		fs := flag.NewFlagSet("secure-state-dir", flag.ExitOnError)
 		dir := fs.String("state-dir", defaultStateDir(), "agent state directory")

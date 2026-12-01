@@ -19,6 +19,11 @@ func explainCertTime(err error, now time.Time) error {
 		return err
 	}
 	switch {
+	case now.Before(ce.Cert.NotBefore) && ce.Cert.IsCA:
+		return fmt.Errorf("%w\n  The server's certificate authority (CA) starts at %s, later than this computer's clock (%s): it was created while "+
+			"the management server's clock was about %s ahead (or this computer's clock is behind). Run the installer on the server again: "+
+			"with its clock synchronized it replaces this CA by itself. Then run this enrollment command again", err,
+			ce.Cert.NotBefore.UTC().Format("2006-01-02 15:04 UTC"), now.UTC().Format("2006-01-02 15:04 UTC"), fmtGap(ce.Cert.NotBefore.Add(time.Hour).Sub(now)))
 	case now.Before(ce.Cert.NotBefore):
 		return fmt.Errorf("%w\n  The server's certificate starts at %s, later than this computer's clock (%s): the management server's clock "+
 			"is about %s ahead (or this computer's clock is behind). Fix the server's clock (installer: --ntp-server, or --timezone with "+

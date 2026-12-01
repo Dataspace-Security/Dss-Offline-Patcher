@@ -95,6 +95,11 @@ func TestWindowsBootstrap(t *testing.T) {
 	if strings.Contains(ps, "service uninstall") || !strings.Contains(ps, "& $Exe service install -state-dir $State") || !strings.Contains(ps, "$LASTEXITCODE -eq 3") {
 		t.Fatal("windows.ps1 must repair the service in place and explain exit code 3 (marked for deletion)")
 	}
+	// A computer pinned to a replaced CA (one created while the server's clock was ahead) is
+	// enrolled afresh by the same command.
+	if !strings.Contains(ps, "& $Exe same-ca -state-dir $State -ca $caNow") || !strings.Contains(ps, "$LASTEXITCODE -eq 10") {
+		t.Fatal("windows.ps1 must re-enroll when the server's CA changed")
+	}
 	if c, b := get(exe, tok.Token); c != 200 || string(b) != string(bin) {
 		t.Fatalf("exe: %d", c)
 	}
@@ -188,6 +193,9 @@ func TestWindowsBootstrapCmd(t *testing.T) {
 	}
 	if strings.Contains(cmd, "service uninstall") || !strings.Contains(cmd, `"%EXE%" service install -state-dir "%STATE%"`) || !strings.Contains(cmd, "if errorlevel 3 (") {
 		t.Fatal("windows.cmd must repair the service in place and explain exit code 3 (marked for deletion)")
+	}
+	if !strings.Contains(cmd, `"%EXE%" same-ca -state-dir "%STATE%" -ca "%CAFILE%"`) || !strings.Contains(cmd, "if not errorlevel 10 goto :afterca") {
+		t.Fatal("windows.cmd must re-enroll when the server's CA changed")
 	}
 	// cmd has no heredoc: the PEM is written one line at a time with `echo`, not reproduced
 	// verbatim like in windows.ps1's single-quoted block.
