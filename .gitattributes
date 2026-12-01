@@ -9,3 +9,7 @@
 *.png binary
 *.ico binary
 *.pmb binary
+
+# Signed or hash-checked test files (Microsoft's winget block map and manifests): byte for byte.
+internal/acquire/authenticode/testdata/winget-* binary
+internal/acquire/testdata/winget-cdn-* binary
