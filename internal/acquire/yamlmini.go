@@ -151,8 +151,98 @@ func (p *yParser) value(rest string, indent, depth, n int) (any, error) {
 		return p.alias(rest, n)
 	case rest[0] == '!':
 		return nil, fmt.Errorf("line %d: tags are not supported", n)
+	case (rest[0] == '"' || rest[0] == '\'') && closingQuote(rest) < 0:
+		// A quoted scalar folded over several lines (the winget CDN's merged
+		// manifests wrap long descriptions this way).
+		text, err := p.foldedQuoted(rest, indent, n)
+		if err != nil {
+			return nil, err
+		}
+		return scalar(text, n)
+	case rest[0] != '"' && rest[0] != '\'':
+		// A plain scalar may continue on more-indented lines (folded with a
+		// space; an empty line is a newline), as the CDN's merged manifests
+		// wrap long descriptions.
+		return scalar(p.foldedPlain(rest, indent), n)
 	}
 	return scalar(rest, n)
+}
+
+// Limits of a folded (multi-line) scalar: far above any real manifest's
+// description, low enough that hostile input cannot cost much CPU.
+const (
+	maxFoldLines  = 1000
+	maxFoldLength = 64 << 10
+)
+
+func (p *yParser) foldedPlain(first string, indent int) string {
+	var text strings.Builder
+	text.WriteString(first)
+	blank, lines := 0, 0
+	for j := p.i; j < len(p.lines) && lines < maxFoldLines && text.Len() < maxFoldLength; j++ {
+		ln := p.lines[j]
+		if ln.text == "" {
+			blank++
+			continue
+		}
+		if ln.indent <= indent || strings.HasPrefix(ln.text, "#") {
+			break
+		}
+		// "key: value" cannot continue a plain scalar (YAML refuses it);
+		// leave it for the parser to report.
+		if t := stripComment(ln.text); strings.Contains(t, ": ") || strings.HasSuffix(t, ":") {
+			break
+		}
+		if blank > 0 {
+			text.WriteString(strings.Repeat("\n", blank))
+		} else {
+			text.WriteByte(' ')
+		}
+		text.WriteString(stripComment(ln.text))
+		blank = 0
+		lines++
+		p.i = j + 1
+	}
+	return text.String()
+}
+
+// foldedQuoted joins the continuation lines of a quoted scalar started on
+// line n: line breaks fold to one space, an empty line is a newline, and in
+// a double-quoted scalar a trailing backslash joins without a space.
+func (p *yParser) foldedQuoted(first string, indent, n int) (string, error) {
+	text := first
+	for lines := 0; p.i < len(p.lines); lines++ {
+		ln := p.lines[p.i]
+		if ln.text != "" && ln.indent <= indent {
+			break
+		}
+		if lines >= maxFoldLines || len(text) >= maxFoldLength {
+			return "", fmt.Errorf("line %d: quoted string longer than %d lines or %d bytes", n, maxFoldLines, maxFoldLength)
+		}
+		p.i++
+		switch {
+		case ln.text == "":
+			text += "\n"
+			continue
+		case strings.HasSuffix(text, "\n"):
+			text += ln.text
+		case first[0] == '"' && strings.HasSuffix(text, `\`) && !strings.HasSuffix(text, `\\`):
+			text = text[:len(text)-1] + ln.text
+		default:
+			text += " " + ln.text
+		}
+		// Only a line with a quote character can close the string.
+		if !strings.ContainsRune(ln.text, rune(first[0])) {
+			continue
+		}
+		if end := closingQuote(text); end >= 0 {
+			if tail := strings.TrimSpace(text[end+1:]); tail != "" && !strings.HasPrefix(tail, "#") {
+				return "", fmt.Errorf("line %d: text after a quoted string", ln.n)
+			}
+			return text[:end+1], nil
+		}
+	}
+	return "", fmt.Errorf("line %d: unterminated quoted string", n)
 }
 
 func (p *yParser) seq(indent, depth int) ([]any, error) {
@@ -355,7 +445,8 @@ func scalar(t string, n int) (any, error) {
 		if len(t) < 2 || t[len(t)-1] != '"' {
 			return nil, fmt.Errorf("line %d: unterminated quoted string", n)
 		}
-		s, err := strconv.Unquote(t)
+		// YAML's \xNN is the code point U+00NN (Go would make it a raw byte).
+		s, err := strconv.Unquote(yamlHexEscapes(t))
 		if err != nil {
 			// YAML allows escapes Go does not (\/, \_, \e…): keep the text.
 			return strings.ReplaceAll(t[1:len(t)-1], `\"`, `"`), nil
@@ -389,4 +480,28 @@ func flowSeq(t string, n int) ([]any, error) {
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// yamlHexEscapes rewrites YAML's \xNN (the code point U+00NN) as Go's
+// \u00NN, stepping over escaped backslashes ("C:\\xampp" keeps its \\x).
+func yamlHexEscapes(t string) string {
+	if !strings.Contains(t, `\x`) {
+		return t
+	}
+	var b strings.Builder
+	for i := 0; i < len(t); i++ {
+		if t[i] == '\\' && i+1 < len(t) {
+			switch t[i+1] {
+			case 'x':
+				b.WriteString(`\u00`)
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(t[i+1])
+			}
+			i++
+			continue
+		}
+		b.WriteByte(t[i])
+	}
+	return b.String()
 }

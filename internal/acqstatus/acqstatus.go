@@ -81,6 +81,8 @@ type Report struct {
 	Defaults *acqpolicy.Base `json:"defaults,omitempty"`
 	// RunRequest: the console "Run now" request this run served.
 	RunRequest string `json:"run_request,omitempty"`
+	// Sites: per-site requests, failures and pauses of the run.
+	Sites []Site `json:"sites,omitempty"`
 }
 
 // SourceResult is what one policy entry did in one run.
@@ -115,6 +117,24 @@ type ItemResult struct {
 	// fetched item (e.g. winget dependencies the endpoints need first).
 	Reason    string `json:"reason,omitempty"`
 	PackageID string `json:"package_id,omitempty"`
+	// Cause of a failed item in network terms: rate_limited | site_paused |
+	// site_error | connection (empty: another kind of failure). RetryAfter
+	// (RFC 3339): the site asked not to be asked again before then. Both
+	// optional; a failed item is retried by the next run either way.
+	Cause      string `json:"cause,omitempty"`
+	RetryAfter string `json:"retry_after,omitempty"`
+}
+
+// Site is the health of one site the run used (pmctl's per-site retry
+// limits and circuit breaker).
+type Site struct {
+	Host        string `json:"host"`
+	Requests    int    `json:"requests"`
+	Failures    int    `json:"failures"`
+	RateLimited int    `json:"rate_limited,omitempty"`
+	Paused      bool   `json:"paused,omitempty"`
+	PauseReason string `json:"pause_reason,omitempty"`
+	RetryAfter  string `json:"retry_after,omitempty"` // RFC 3339, when the site said
 }
 
 // Item results.

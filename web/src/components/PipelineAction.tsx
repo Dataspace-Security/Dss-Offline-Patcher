@@ -4,6 +4,7 @@ import { useCan } from "../auth";
 import { paths } from "../paths";
 import type { AcquisitionRequestRef, CatalogLink, PackageFleet } from "../types";
 import { cantImportReason, type ImportInfo } from "./importability";
+import { RetryHint } from "./RetryHint";
 import { Pill, RelTime } from "./ui";
 import "../patch.css";
 
@@ -36,8 +37,11 @@ export function ImportProblem({ requested }: { requested: AcquisitionRequestRef 
     return <span className="text-red small" title={`Acquisition request ${requested.request_id}`}>Can't import{why ? `: ${why}` : ""}</span>;
   }
   return (
-    <span className="text-red small" title={`Acquisition request ${requested.request_id}`}>
-      Import failed{why ? `: ${why}` : ""} <span className="muted"><RelTime value={requested.at} /></span>
+    <span className="small">
+      <span className="text-red" title={`Acquisition request ${requested.request_id}`}>
+        Import failed{why ? `: ${why}` : ""} <span className="muted"><RelTime value={requested.at} /></span>
+      </span>
+      <RetryHint cause={requested.cause} retryAfter={requested.retry_after} />
     </span>
   );
 }
@@ -87,7 +91,7 @@ function RequestButton({ label, title, onRequest, requesting, disabled }:
 
 /**
  * The one next action for an update, by where it stands in the pipeline:
- * not imported → Import (or "Can't import: why" / "Import failed: why · Try again");
+ * not imported → Import (or "Can't import: why" / "Import failed: why", when it is retried, and Try now);
  * rejected → state + Import again; revoked → cannot be imported again;
  * quarantined → Review & approve (Users and Admins) or Awaiting approval;
  * approved → Patch this…; deploying → the deployment.
@@ -108,11 +112,10 @@ export function PipelineAction({ link, requested, fleet, onPatch, onRequest, req
     return (
       <div className="row-action">
         <RequestedNote requested={requested} />
-        {canRequest && !unsupported && (
-          <RequestButton label={failed ? "Try again" : requested ? "Ask again" : "Import"} onRequest={onRequest!} requesting={requesting} disabled={disabled}
-                         title={failed
-                           ? "Send a new acquisition request; the last download failed but may work now"
-                           : requested
+        {/* A failed item stays in its request and is retried by the next run: the hint says when (and offers Try now). */}
+        {canRequest && !unsupported && !failed && (
+          <RequestButton label={requested ? "Ask again" : "Import"} onRequest={onRequest!} requesting={requesting} disabled={disabled}
+                         title={requested
                            ? "Send a new acquisition request for this update"
                            : "Download this update in the acquisition zone; it is verified, signed and comes back here for approval"} />
         )}
@@ -136,8 +139,8 @@ export function PipelineAction({ link, requested, fleet, onPatch, onRequest, req
       <div className="row-action">
         <Link to={paths.catalog(link.package_id)}><Pill state={link.state} /></Link>
         {cant !== null ? <CantImport reason={cant} /> : requested && requested.status !== "fulfilled" && <RequestedNote requested={requested} />}
-        {canRequest && !unsupported && cant === null && (
-          <RequestButton label={failed ? "Try again" : "Import again"} onRequest={onRequest!} requesting={requesting} disabled={disabled}
+        {canRequest && !unsupported && !failed && cant === null && (
+          <RequestButton label="Import again" onRequest={onRequest!} requesting={requesting} disabled={disabled}
                          title={purged ? "The previous download was deleted to free space; import a fresh copy for a new review"
                                        : "The previous package was rejected; import a fresh download for a new review"} />
         )}

@@ -388,8 +388,9 @@ export type FleetStatus = { intel: IntelSummary | null; rows: FleetStatusRow[] }
 export type AcquisitionStatus = "requested" | "seen" | "fulfilled" | "unsupported" | "failed"
   | "stale"; // P2: a later acquisition run did not pick the request up (reason says which run)
 /** unsupported = can never be fetched this way; failed = transient, may succeed next run. `reason` explains both. */
-export type AcquisitionRequestRef = { request_id: string; at: string; status: AcquisitionStatus; reason?: string };
-export type AcquisitionRequestItem = { kind: "app" | "kb"; key: string; version: string; status: AcquisitionStatus; fulfilled_at: string; package_id: string; reason?: string };
+/** cause / retry_after: a failed item's network cause and when the site said it can be asked again (RFC 3339). */
+export type AcquisitionRequestRef = { request_id: string; at: string; status: AcquisitionStatus; reason?: string; cause?: string; retry_after?: string };
+export type AcquisitionRequestItem = { kind: "app" | "kb"; key: string; version: string; status: AcquisitionStatus; fulfilled_at: string; package_id: string; reason?: string; cause?: string; retry_after?: string };
 export type AcquisitionRequestRecord = {
   request_id: string; created_at: string; created_by: string; intel_generated_at: string;
   seen_at: string; // first acquisition status report that lists it ("" if none)

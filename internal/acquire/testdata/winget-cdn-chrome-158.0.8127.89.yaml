@@ -1,0 +1,134 @@
+Author: Google LLC
+Copyright: Copyright 2026 Google LLC. All rights reserved.
+Description: "A more simple, secure, and faster web browser than ever, with Google\u2019s
+  smarts built-in."
+ExpectedReturnCodes:
+- InstallerReturnCode: 60
+  ReturnResponse: installInProgress
+- InstallerReturnCode: 22
+  ReturnResponse: cancelledByUser
+- InstallerReturnCode: 4
+  ReturnResponse: downgrade
+- InstallerReturnCode: 3
+  ReturnResponse: alreadyInstalled
+FileExtensions:
+- htm
+- html
+- pdf
+- shtml
+- svg
+- webp
+- xht
+- xhtml
+Icons:
+- IconFileType: ico
+  IconResolution: custom
+  IconSha256: fbc4efdde8bb8b3e2c14aa09e76d56f445338073aa3a1daeb1d9a9b631411334
+  IconTheme: default
+  IconUrl: https://cdn.winget.microsoft.com/icons/fbc4efdde8bb8b3e2c14aa09e76d56f445338073aa3a1daeb1d9a9b631411334.ico
+InstallModes:
+- silent
+InstallerSwitches:
+  Log: --verbose-logging --log-file="<LOGPATH>"
+InstallerType: exe
+Installers:
+- Architecture: x86
+  InstallerSha256: 587AAF6BC0BE6A2E481534537AF43D591764B2704B2CF029A6F7535B7FA8E643
+  InstallerSwitches:
+    Custom: --do-not-launch-chrome
+  InstallerUrl: https://dl.google.com/release2/chrome/ads3hjcdxv4d63a4tvmbe5agceea_158.0.8127.89/158.0.8127.89_chrome_installer_uncompressed.exe
+  Scope: user
+- Architecture: x86
+  InstallerSha256: 587AAF6BC0BE6A2E481534537AF43D591764B2704B2CF029A6F7535B7FA8E643
+  InstallerSwitches:
+    Custom: --do-not-launch-chrome --system-level
+  InstallerUrl: https://dl.google.com/release2/chrome/ads3hjcdxv4d63a4tvmbe5agceea_158.0.8127.89/158.0.8127.89_chrome_installer_uncompressed.exe
+  Scope: machine
+- Architecture: x64
+  InstallerSha256: E94768730A55BFE698D65899A9AA43D498A8816E7CE3B307BD9D07AC230A9371
+  InstallerSwitches:
+    Custom: --do-not-launch-chrome
+  InstallerUrl: https://dl.google.com/release2/chrome/cegotz2vlsfimli3uv34l7ztzm_158.0.8127.89/158.0.8127.89_chrome_installer_uncompressed.exe
+  Scope: user
+- Architecture: x64
+  InstallerSha256: E94768730A55BFE698D65899A9AA43D498A8816E7CE3B307BD9D07AC230A9371
+  InstallerSwitches:
+    Custom: --do-not-launch-chrome --system-level
+  InstallerUrl: https://dl.google.com/release2/chrome/cegotz2vlsfimli3uv34l7ztzm_158.0.8127.89/158.0.8127.89_chrome_installer_uncompressed.exe
+  Scope: machine
+- Architecture: arm64
+  InstallerSha256: 4B6EC8876015A3DBE8FC54D0E2917F1967DE18EFB97278F386A4FF82F59406B1
+  InstallerSwitches:
+    Custom: --do-not-launch-chrome
+  InstallerUrl: https://dl.google.com/release2/chrome/cgcjk4fxrbuisvbxh2kdzr7rg4_158.0.8127.89/158.0.8127.89_chrome_installer_uncompressed.exe
+  Scope: user
+- Architecture: arm64
+  InstallerSha256: 4B6EC8876015A3DBE8FC54D0E2917F1967DE18EFB97278F386A4FF82F59406B1
+  InstallerSwitches:
+    Custom: --do-not-launch-chrome --system-level
+  InstallerUrl: https://dl.google.com/release2/chrome/cgcjk4fxrbuisvbxh2kdzr7rg4_158.0.8127.89/158.0.8127.89_chrome_installer_uncompressed.exe
+  Scope: machine
+License: Freeware
+LicenseUrl: https://www.google.com/chrome/terms
+Localization:
+- Author: Google LLC
+  Copyright: Copyright 2026 Google LLC. Med enerett.
+  Description: "Enklere, tryggere og raskere enn noensinne \u2013 med Googles smarte
+    funksjoner."
+  License: Gratis Programvare
+  LicenseUrl: https://www.google.com/intl/no/chrome/terms
+  PackageLocale: nb-NO
+  PackageName: Google Chrome (EXE)
+  PackageUrl: https://www.google.com/intl/no/chrome/
+  PrivacyUrl: https://policies.google.com/privacy?hl=no
+  Publisher: Google LLC
+  PublisherSupportUrl: https://support.google.com/?hl=no
+  PublisherUrl: https://www.google.com/
+  ShortDescription: Nettleseren fra Google
+  Tags:
+  - chromium
+  - nettleseren
+- Author: Google LLC
+  Copyright: "\u7248\u6743\u6240\u6709 2026 Google LLC. \u4FDD\u7559\u6240\u6709\u6743\u5229\u3002"
+  Description: "\u5F97\u76CA\u4E8E Google \u667A\u80FD\u5DE5\u5177\uFF0CChrome \u73B0\u5728\u66F4\u6613\u7528\u3001\u66F4\u5B89\u5168\u3001\u66F4\u5FEB\u901F\u3002"
+  License: "\u514D\u8D39\u8F6F\u4EF6"
+  LicenseUrl: https://www.google.com/intl/zh-CN/chrome/terms
+  PackageLocale: zh-CN
+  PackageName: Google Chrome (EXE)
+  PackageUrl: https://www.google.com/intl/zh-CN/chrome/
+  PrivacyUrl: https://policies.google.com/privacy?hl=zh-CN
+  Publisher: Google LLC
+  PublisherSupportUrl: https://support.google.com/?hl=zh-Hans
+  PublisherUrl: https://www.google.com/
+  ShortDescription: "\u7531 Google \u6253\u9020\u7684\u6D4F\u89C8\u5668"
+  Tags:
+  - chromium
+  - "\u4E92\u8054\u7F51"
+  - "\u6D4F\u89C8\u5668"
+  - "\u7F51\u9875"
+ManifestType: merged
+ManifestVersion: 1.28.0
+PackageIdentifier: Google.Chrome.EXE
+PackageLocale: en-US
+PackageName: Google Chrome (EXE)
+PackageUrl: https://www.google.com/chrome/
+PackageVersion: 158.0.8127.89
+PrivacyUrl: https://policies.google.com/privacy
+ProductCode: Google Chrome
+Protocols:
+- http
+- https
+- mailto
+- tel
+Publisher: Google LLC
+PublisherSupportUrl: https://support.google.com/
+PublisherUrl: https://www.google.com/
+ReleaseDate: 2026-11-22
+ShortDescription: The browser built by Google
+Tags:
+- browser
+- chromium
+- internet
+- web
+- webpage
+UpgradeBehavior: install

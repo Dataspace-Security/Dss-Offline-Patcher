@@ -195,7 +195,7 @@ func Download(ctx context.Context, hc *http.Client, req DownloadRequest) (*Downl
 func downloadFrom(ctx context.Context, hc *http.Client, req DownloadRequest, final, part string) (*DownloadResult, error) {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		resumed, err := fetchToPart(ctx, hc, req, part)
+		resumed, err := fetchWithRetry(ctx, hc, req, part)
 		if err != nil {
 			return nil, err
 		}
@@ -217,6 +217,50 @@ func downloadFrom(ctx context.Context, hc *http.Client, req DownloadRequest, fin
 		return res, nil
 	}
 	return nil, lastErr
+}
+
+// errLocalWrite: the download could not be written here (disk full, I/O
+// error). Not a network problem: never retried in the run.
+var errLocalWrite = errors.New("writing the download to disk")
+
+// transientError marks a download failure worth another attempt in the same
+// run (the connection broke or stalled); the attempt resumes from the .part.
+type transientError struct{ error }
+
+func (e transientError) Unwrap() error { return e.error }
+
+func downloadRetryable(err error) bool {
+	if permanent(err) {
+		return false
+	}
+	var he *HTTPStatusError
+	if errors.As(err, &he) {
+		return he.Code == http.StatusTooManyRequests || he.Code >= 500
+	}
+	var te transientError
+	return errors.As(err, &te)
+}
+
+// fetchWithRetry is fetchToPart with the retry policy of page requests:
+// up to readAttempts (rateLimitAttempts after a 429) with jittered backoff
+// and Retry-After, each attempt resuming what the previous one wrote.
+func fetchWithRetry(ctx context.Context, hc *http.Client, req DownloadRequest, part string) (bool, error) {
+	attempts := readAttempts
+	for n := 1; ; n++ {
+		resumed, err := fetchToPart(ctx, hc, req, part)
+		if err == nil || ctx.Err() != nil || !downloadRetryable(err) {
+			return resumed, err
+		}
+		if IsRateLimited(err) {
+			attempts = rateLimitAttempts
+		}
+		if n >= attempts {
+			return false, fmt.Errorf("%w (after %d attempts)", err, n)
+		}
+		if werr := waitRetry(ctx, n, err); werr != nil {
+			return false, werr
+		}
+	}
 }
 
 // fetchToPart downloads into part, resuming if it already has content.
@@ -249,6 +293,9 @@ func fetchToPart(ctx context.Context, hc *http.Client, req DownloadRequest, part
 	dc.CheckRedirect = httpsOnlyRedirect
 	resp, err := dc.Do(hreq)
 	if err != nil {
+		if ctx.Err() == nil {
+			err = transientError{err}
+		}
 		return false, err
 	}
 	defer resp.Body.Close()
@@ -270,7 +317,11 @@ func fetchToPart(ctx context.Context, hc *http.Client, req DownloadRequest, part
 		flags |= os.O_TRUNC // server ignored Range (or fresh download): start over
 		offset = 0
 	default:
-		return false, &HTTPStatusError{Method: http.MethodGet, URL: hreq.URL.Redacted(), Code: resp.StatusCode}
+		e := &HTTPStatusError{Method: http.MethodGet, URL: hreq.URL.Redacted(), Code: resp.StatusCode}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			e.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		}
+		return false, e
 	}
 
 	total := int64(-1)
@@ -306,17 +357,21 @@ func fetchToPart(ctx context.Context, hc *http.Client, req DownloadRequest, part
 	if req.Progress != nil {
 		req.Progress(w.done, total)
 	}
-	if serr := f.Sync(); cerr == nil {
-		cerr = serr
+	if serr := f.Sync(); cerr == nil && serr != nil {
+		cerr = fmt.Errorf("%w: %w", errLocalWrite, serr)
 	}
-	if ferr := f.Close(); cerr == nil {
-		cerr = ferr
+	if ferr := f.Close(); cerr == nil && ferr != nil {
+		cerr = fmt.Errorf("%w: %w", errLocalWrite, ferr)
 	}
 	if body.timedOut() {
-		return false, fmt.Errorf("download stalled for %s; re-run to resume", req.IdleTimeout)
+		return false, transientError{fmt.Errorf("download stalled for %s; re-run to resume", req.IdleTimeout)}
 	}
 	if cerr != nil {
-		return false, fmt.Errorf("download interrupted after %d bytes (re-run to resume): %w", offset+n, cerr)
+		err := fmt.Errorf("download interrupted after %d bytes (re-run to resume): %w", offset+n, cerr)
+		if ctx.Err() == nil {
+			err = transientError{err}
+		}
+		return false, err
 	}
 	if offset+n > limit {
 		os.Remove(part)
@@ -374,6 +429,9 @@ type progressWriter struct {
 
 func (p *progressWriter) Write(b []byte) (int, error) {
 	n, err := p.w.Write(b)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errLocalWrite, err)
+	}
 	p.done += int64(n)
 	if p.fn != nil && (time.Since(p.last) > 500*time.Millisecond || err != nil) {
 		p.last = time.Now()

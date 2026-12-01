@@ -27,6 +27,8 @@ const usage = `pmctl — offpatch acquisition-zone tool
   pmctl send    -bundle <bundle.pmb> -to <drop dir>   transfer via one-way drop-directory adapter
   pmctl auto    -config acquire.json [-dry-run]
                                                    unattended: check MSRC + vendor feeds, download, verify, build bundle(s), send
+  pmctl doctor  [-config acquire.json] [-timeout 20s]
+                                                   can this host reach every acquisition site? DNS, proxy, TLS (inspection), HTTP
   pmctl trust-signer -config acquire.json <winget id | vendor:<source id>> | -list
                                                    approve a changed installer signer that pmctl auto refused (signer pins)
   pmctl trust   -root root.key -seq N -key new.pub=<source> [-retire old.pub] [-revoke <key_id>:compromised] -out keys-N.trust.json
@@ -81,6 +83,8 @@ func main() {
 		err = intelCmd(os.Args[2:])
 	case "trust-signer":
 		err = trustSignerCmd(os.Args[2:])
+	case "doctor":
+		err = doctorCmd(os.Args[2:])
 	default:
 		fmt.Print(usage)
 		os.Exit(2)

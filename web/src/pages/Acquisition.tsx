@@ -3,6 +3,7 @@ import { api } from "../api";
 import { paths } from "../paths";
 import { Empty, ErrorBanner, Mono, Pill, RelTime, Time } from "../components/ui";
 import { AcquisitionRequests } from "../components/AcquisitionRequests";
+import { clockTime, inTime } from "../components/RetryHint";
 import type { AcquisitionRequestRecord } from "../types";
 
 type Feed = { type: string; name: string; title?: string; latest_version?: string; status: string; detail?: string };
@@ -10,9 +11,12 @@ type Report = {
   source: string; host: string; schedule?: string; started_at: string; finished_at: string; outcome: "ok" | "partial" | "failed";
   error?: string; new_packages: string[]; already_sent: number; skipped_superseded?: string[]; failures: Record<string, string>;
   warnings?: string[]; bundle_id?: string; sent: boolean; feeds: Feed[];
+  /** Per-site health of the run (pmctl's retry limits and circuit breaker). */
+  sites?: Site[];
 };
+type Site = { host: string; requests: number; failures: number; rate_limited?: number; paused?: boolean; pause_reason?: string; retry_after?: string };
 type Rec = { id: number; source: string; received_at: string; finished_at: string; outcome: string; key_id: string; report: Report };
-type Src = { source: string; last: Rec; stale: boolean; age_hours: number };
+type Src = { source: string; last: Rec; stale: boolean; age_hours: number; next_run_expected?: string; run_every_minutes?: number };
 export type AcquisitionStatus = { sources: Src[]; history: Rec[]; stale_after_hours: number };
 
 const outcomePill = (o: string) => <Pill state={o === "ok" ? "verified" : o === "partial" ? "pending_reboot" : "failed"} label={o} />;
@@ -56,6 +60,7 @@ export function DownloadsSection({ data, error, requests, requestsError, onChang
             <div className="acq-kpis">
               <div><div className="tile-label">Last run</div><Time value={r.finished_at} /></div>
               <div><div className="tile-label">Schedule</div>{r.schedule || <span className="muted">not set (ask the acquisition team)</span>}</div>
+              <div><div className="tile-label">Next run</div><NextRun at={s.next_run_expected} every={s.run_every_minutes} /></div>
               <div><div className="tile-label">New this run</div><b>{r.new_packages.length}</b></div>
               <div><div className="tile-label">Already sent</div>{r.already_sent}</div>
               <div><div className="tile-label">Bundle</div>{r.bundle_id ? <><Mono>{r.bundle_id}</Mono> {r.sent ? <Pill state="verified" label="sent" /> : <Pill state="failed" label="not sent" />}</> : <span className="muted">none needed</span>}</div>
@@ -76,6 +81,7 @@ export function DownloadsSection({ data, error, requests, requestsError, onChang
                 ))}
               </tbody>
             </table>
+            <SiteHealth sites={r.sites} />
             {r.new_packages.length > 0 && (
               <p>
                 New packages sent (awaiting intake &amp; approval):{" "}
@@ -109,6 +115,58 @@ export function DownloadsSection({ data, error, requests, requestsError, onChang
           </table>
         </section>
       )}
+    </>
+  );
+}
+
+/** When the next scheduled run should start (estimated by the server from recent runs). */
+function NextRun({ at, every }: { at?: string; every?: number }) {
+  const t = Date.parse(at ?? "");
+  if (Number.isNaN(t)) return <span className="muted">not known yet</span>;
+  const now = Date.now();
+  const gap = every ? (every % 60 === 0 ? `every ${every / 60} h` : `every ${every} min`) : "";
+  return (
+    <span title={`Estimated from recent scheduled runs${gap ? ` (${gap})` : ""}`}>
+      {t > now ? <>~{clockTime(t, now)} <span className="muted">({inTime(t, now)})</span></>
+               : <span className="text-amber">expected ~{clockTime(t, now)}: overdue</span>}
+    </span>
+  );
+}
+
+/** Sites that failed in the run: requests, failures, rate limits, and whether the run paused them. */
+function SiteHealth({ sites }: { sites?: Site[] }) {
+  const bad = (sites ?? []).filter((x) => x.failures > 0 || x.paused);
+  if (bad.length === 0) return null;
+  const now = Date.now();
+  return (
+    <>
+      <h4>Sites with problems</h4>
+      <table className="table table-compact">
+        <thead><tr><th>Site</th><th>Requests</th><th>Failed</th><th>Rate-limited</th><th>Status</th><th>Can retry</th></tr></thead>
+        <tbody>
+          {bad.map((x) => {
+            const ra = Date.parse(x.retry_after ?? "");
+            return (
+              <tr key={x.host}>
+                <td><Mono>{x.host}</Mono></td>
+                <td>{x.requests}</td>
+                <td>{x.failures}</td>
+                <td>{x.rate_limited || "—"}</td>
+                <td className="detail-cell">
+                  {x.paused ? <><Pill state="failed" label="paused for that run" /><div className="cell-sub">{x.pause_reason}</div></>
+                            : <Pill state="pending_reboot" label="some requests failed" />}
+                </td>
+                <td className="nowrap">
+                  {Number.isNaN(ra) ? <span className="muted">next run</span>
+                    : ra > now ? <>after {clockTime(ra, now)} <span className="muted">({inTime(ra, now)})</span></>
+                    : <span className="muted">now (the wait it asked for is over)</span>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="cell-sub">Each run tries a site at most 3 times per request (5 after a rate limit) and pauses it after 5 failures in a row; the next run starts fresh.</div>
     </>
   );
 }

@@ -10,9 +10,12 @@ package acquire
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -112,7 +115,10 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 	if v == "" {
 		return 0
 	}
-	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+	if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+		if n > 365*24*3600 {
+			n = 365 * 24 * 3600 // (a larger value would overflow time.Duration and read as "no wait")
+		}
 		return time.Duration(n) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil && t.After(now) {
@@ -132,9 +138,46 @@ func IsNotFound(err error) bool {
 const readAttempts = 3
 
 // RetryBackoff is the wait before retry n (1-based); tests shorten it.
+// retryJitter spreads it (so parallel workers do not retry in step).
 var RetryBackoff = func(n int) time.Duration { return time.Duration(n*n) * 2 * time.Second }
 
+var retryJitter = func(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	return d/2 + rand.N(d) // 0.5x to 1.5x
+}
+
+// ErrNoRetry marks an error that another attempt cannot fix (see NoRetry).
+var ErrNoRetry = errors.New("not retried")
+
+type noRetryError struct{ error }
+
+func (e *noRetryError) Unwrap() error        { return e.error }
+func (e *noRetryError) Is(target error) bool { return target == ErrNoRetry }
+
+// NoRetry wraps err (same text) so that requests and downloads failing with
+// it are not retried, e.g. a caller's own per-run download limit.
+func NoRetry(err error) error { return &noRetryError{err} }
+
+// permanent: failures retrying cannot change: our own decisions (network
+// policy, paused site, NoRetry, a local disk error) and certificate errors
+// (an untrusted, expired or wrong-name certificate stays so for the run).
+func permanent(err error) bool {
+	if errors.Is(err, ErrHostPaused) || errors.Is(err, ErrNetworkRefused) || errors.Is(err, ErrNoRetry) || errors.Is(err, errLocalWrite) {
+		return true
+	}
+	var ua x509.UnknownAuthorityError
+	var ci x509.CertificateInvalidError
+	var hn x509.HostnameError
+	var cv *tls.CertificateVerificationError
+	return errors.As(err, &ua) || errors.As(err, &ci) || errors.As(err, &hn) || errors.As(err, &cv)
+}
+
 func retryable(err error) bool {
+	if permanent(err) {
+		return false
+	}
 	var he *HTTPStatusError
 	if errors.As(err, &he) {
 		return he.Code == http.StatusTooManyRequests || he.Code >= 500
@@ -142,26 +185,36 @@ func retryable(err error) bool {
 	return err != nil
 }
 
-// doRead performs req and returns the body (bounded by limit) for a 200
-// response, retrying transient failures up to readAttempts times.
-func doRead(ctx context.Context, hc *http.Client, req *http.Request, limit int64) ([]byte, error) {
-	var lastErr error
-	attempts := readAttempts
-	for attempt := 1; attempt <= attempts; attempt++ {
-		if attempt > 1 {
-			wait := RetryBackoff(attempt - 1)
-			var he *HTTPStatusError
-			if errors.As(lastErr, &he) && he.RetryAfter > wait {
-				wait = min(he.RetryAfter, RetryAfterMax) // the server said when to come back
-			}
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return nil, lastErr
-			case <-t.C:
-			}
+// waitRetry waits before retry n (1-based) after lastErr: the jittered
+// backoff, or the server's Retry-After when longer. A Retry-After beyond
+// RetryAfterMax is not waited for: the error says so and the item is tried
+// again next run. Cancelling ctx returns lastErr.
+func waitRetry(ctx context.Context, n int, lastErr error) error {
+	wait := retryJitter(RetryBackoff(n))
+	var he *HTTPStatusError
+	if errors.As(lastErr, &he) && he.RetryAfter > wait {
+		if he.RetryAfter > RetryAfterMax {
+			return fmt.Errorf("%w; the site asked to wait %s (more than the %s limit), next run will retry",
+				lastErr, he.RetryAfter.Round(time.Second), RetryAfterMax)
 		}
+		wait = he.RetryAfter // the server said when to come back
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return lastErr
+	case <-t.C:
+		return nil
+	}
+}
+
+// doRead performs req and returns the body (bounded by limit) for a 200
+// response, retrying transient failures up to readAttempts times
+// (rateLimitAttempts once the site answered 429).
+func doRead(ctx context.Context, hc *http.Client, req *http.Request, limit int64) ([]byte, error) {
+	attempts := readAttempts
+	for attempt := 1; ; attempt++ {
 		r := req.Clone(ctx)
 		if req.GetBody != nil {
 			body, err := req.GetBody()
@@ -174,15 +227,19 @@ func doRead(ctx context.Context, hc *http.Client, req *http.Request, limit int64
 		if err == nil {
 			return b, nil
 		}
-		lastErr = err
 		if ctx.Err() != nil || !retryable(err) {
 			return nil, err
 		}
 		if IsRateLimited(err) {
 			attempts = rateLimitAttempts
 		}
+		if attempt >= attempts {
+			return nil, fmt.Errorf("%w (after %d attempts)", err, attempt)
+		}
+		if werr := waitRetry(ctx, attempt, err); werr != nil {
+			return nil, werr
+		}
 	}
-	return nil, fmt.Errorf("%w (after %d attempts)", lastErr, attempts)
 }
 
 func doReadOnce(hc *http.Client, req *http.Request, limit int64) ([]byte, error) {

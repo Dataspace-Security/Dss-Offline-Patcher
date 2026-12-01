@@ -31,8 +31,13 @@ type AcqRequestItem struct {
 	// newest acquisition run (finished more than StaleRequestGrace after the
 	// request was created) did not pick the request up, so it will not
 	// arrive by itself ("Not picked up"; ask again).
-	Status      string `json:"status"`
-	Reason      string `json:"reason,omitempty"` // why unsupported / failed
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"` // why unsupported / failed
+	// Cause and RetryAfter of a failed item, from the newest status report
+	// (acqstatus.ItemResult): rate_limited | site_paused | site_error |
+	// connection, and when the site said it can be asked again (RFC 3339).
+	Cause       string `json:"cause,omitempty"`
+	RetryAfter  string `json:"retry_after,omitempty"`
 	FulfilledAt string `json:"fulfilled_at"`
 	PackageID   string `json:"package_id"`
 }
@@ -53,6 +58,9 @@ type AcqRequestRef struct {
 	At        string `json:"at"`
 	Status    string `json:"status"`           // the item's status
 	Reason    string `json:"reason,omitempty"` // for unsupported / failed
+	// Cause, RetryAfter: as AcqRequestItem (failed items only).
+	Cause      string `json:"cause,omitempty"`
+	RetryAfter string `json:"retry_after,omitempty"`
 }
 
 // RecordAcqRequest stores an exported request and its audit event in one
@@ -134,6 +142,9 @@ func (s *Store) ListAcqRequests(ctx context.Context, limit int) ([]AcqRequestRec
 				switch res.result {
 				case "unsupported", "failed":
 					it.Status, it.Reason = res.result, res.reason
+					if res.result == "failed" {
+						it.Cause, it.RetryAfter = res.cause, res.retryAfter
+					}
 				default: // fetched / already_sent: on its way (or here)
 					it.Status, onItsWay, note = "seen", true, res.note
 					it.Reason = note
@@ -266,7 +277,7 @@ func (s *Store) lastAcqRun(ctx context.Context) (acqRun, error) {
 // itemResult: the newest result for an item and its reason; note is the
 // reason of the newest "fetched" result (pmctl's note on the package, e.g.
 // winget dependencies), which later already_sent results do not repeat.
-type itemResult struct{ result, reason, note string }
+type itemResult struct{ result, reason, note, cause, retryAfter string }
 
 // itemResultKey identifies one requested item across status reports: app
 // ids and KBs are case-insensitive, versions and architectures exact apart
@@ -279,7 +290,8 @@ func itemResultKey(requestID, kind, key, version string) string {
 // status reports, the newest report for each request item.
 func (s *Store) itemResults(ctx context.Context) (map[string]itemResult, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT json_extract(i.value,'$.request_id'), json_extract(i.value,'$.kind'), json_extract(i.value,'$.key'),
-		json_extract(i.value,'$.version'), json_extract(i.value,'$.result'), json_extract(i.value,'$.reason')
+		json_extract(i.value,'$.version'), json_extract(i.value,'$.result'), json_extract(i.value,'$.reason'),
+		json_extract(i.value,'$.cause'), json_extract(i.value,'$.retry_after')
 		FROM acquisition_reports r, json_each(r.report,'$.items') i
 		WHERE json_valid(r.report) AND json_type(r.report,'$.items')='array' ORDER BY r.id DESC`)
 	if err != nil {
@@ -288,8 +300,8 @@ func (s *Store) itemResults(ctx context.Context) (map[string]itemResult, error) 
 	defer rows.Close()
 	out := map[string]itemResult{}
 	for rows.Next() {
-		var rid, kind, key, version, result, reason sql.NullString
-		if err := rows.Scan(&rid, &kind, &key, &version, &result, &reason); err != nil {
+		var rid, kind, key, version, result, reason, cause, retryAfter sql.NullString
+		if err := rows.Scan(&rid, &kind, &key, &version, &result, &reason, &cause, &retryAfter); err != nil {
 			return nil, err
 		}
 		if !rid.Valid || !kind.Valid || !key.Valid || !result.Valid {
@@ -298,7 +310,10 @@ func (s *Store) itemResults(ctx context.Context) (map[string]itemResult, error) 
 		k := itemResultKey(rid.String, kind.String, key.String, version.String)
 		cur, seen := out[k]
 		if !seen {
-			cur = itemResult{result: result.String, reason: truncate(reason.String, 300)}
+			cur = itemResult{result: result.String, reason: truncate(reason.String, 300), cause: knownCause(cause.String)}
+			if t := parseTime(retryAfter.String); !t.IsZero() {
+				cur.retryAfter = t.UTC().Format(time.RFC3339)
+			}
 		}
 		if cur.note == "" && result.String == "fetched" {
 			cur.note = truncate(reason.String, 300)
@@ -306,6 +321,16 @@ func (s *Store) itemResults(ctx context.Context) (map[string]itemResult, error) 
 		out[k] = cur
 	}
 	return out, rows.Err()
+}
+
+// knownCause: c if it is a cause the console knows (report text is
+// untrusted), else "".
+func knownCause(c string) string {
+	switch c {
+	case "rate_limited", "site_paused", "site_error", "connection":
+		return c
+	}
+	return ""
 }
 
 // truncate bounds report text shown in the console (untrusted input).
@@ -433,7 +458,7 @@ func (s *Store) AcqRequestRefs(ctx context.Context) (map[string]AcqRequestRef, e
 			// Least advanced wins; on a tie the one with a reason, so "Can't
 			// import: <reason>" for one architecture is not hidden by another.
 			if ref, ok := mine[k]; !ok || rank[it.Status] < rank[ref.Status] || (rank[it.Status] == rank[ref.Status] && ref.Reason == "" && it.Reason != "") {
-				mine[k] = AcqRequestRef{RequestID: r.RequestID, At: r.CreatedAt, Status: it.Status, Reason: it.Reason}
+				mine[k] = AcqRequestRef{RequestID: r.RequestID, At: r.CreatedAt, Status: it.Status, Reason: it.Reason, Cause: it.Cause, RetryAfter: it.RetryAfter}
 			}
 		}
 		for k, v := range mine {

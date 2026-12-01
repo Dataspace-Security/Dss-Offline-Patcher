@@ -450,6 +450,33 @@ func (s *Server) runAcquisitionNow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, lr)
 }
 
+// runNowStatus is GET /api/acquisition's run_now: whether this server can
+// hand a "Run now" request to the downloader (same machine, or a shared
+// requests directory) and the newest request: when, and whether a status
+// report says it ran. The console offers "Try now" for failed imports from
+// it.
+type runNowStatus struct {
+	Available   bool   `json:"available"`
+	RunID       string `json:"run_id,omitempty"`
+	RequestedAt string `json:"requested_at,omitempty"`
+	Done        bool   `json:"done"`
+}
+
+func (s *Server) runNowStatus(ctx context.Context) (runNowStatus, error) {
+	st := runNowStatus{Available: s.cfg.AcquisitionRequestsDir != ""}
+	raw, _ := s.store.GetMeta(ctx, metaLastRunRequest)
+	var lr runRequested
+	if raw == "" || json.Unmarshal([]byte(raw), &lr) != nil || lr.RunID == "" {
+		return st, nil
+	}
+	done, err := s.store.AcqRunServed(ctx, lr.RunID)
+	if err != nil {
+		return st, err
+	}
+	st.RunID, st.RequestedAt, st.Done = lr.RunID, lr.RequestedAt, done
+	return st, nil
+}
+
 // writeQueued writes b as dir/name atomically (temp file, fsync, rename;
 // mode 0640), the hand-off format shared by requests, policies and runs.
 func writeQueued(dir, name string, b []byte) (err error) {

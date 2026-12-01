@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"offpatch/internal/acquire/authenticode"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -143,6 +144,11 @@ func WingetApps(ctx context.Context, hc *http.Client, url, workDir string) ([]in
 	if !strings.HasPrefix(url, "https://") && !allowInsecureIntelURL {
 		return nil, "", fmt.Errorf("winget index URL must be https: %s", url)
 	}
+	// One verified index per run: requests, policy apps and the intelligence
+	// feed share it (it is 4 MB and Microsoft-signed; no need to fetch twice).
+	if ix := currentIndex.Load(); ix != nil && ix.url == url && time.Since(ix.fetchedAt) < wingetIndexMaxAge {
+		return ix.apps, ix.source, nil
+	}
 	if hc == nil {
 		hc = DefaultHTTPClient()
 	}
@@ -153,46 +159,78 @@ func WingetApps(ctx context.Context, hc *http.Client, url, workDir string) ([]in
 	if err := fetchFile(ctx, hc, url, msix, maxWingetDownload); err != nil {
 		return nil, "", fmt.Errorf("winget index: %w", err)
 	}
+	// Used only once Microsoft's signature and the signed block map vouch
+	// for every block of index.db.
+	data, signer, err := verifyWingetIndex(msix)
+	if err != nil {
+		why := err.Error()
+		indexRefused.Store(&why)
+		return nil, "", fmt.Errorf("%w: %v", ErrWingetIndexUnverified, err)
+	}
+	indexRefused.Store(nil)
 	db := filepath.Join(workDir, "winget-index.db")
-	if err := extractZipFile(msix, "Public/index.db", db, maxWingetDownload); err != nil {
-		return nil, "", fmt.Errorf("winget index: %w", err)
+	if err := os.WriteFile(db, data, 0o600); err != nil {
+		return nil, "", err
 	}
 	defer os.Remove(db)
-	return readWingetIndex(ctx, db)
+	apps, src, hashes, err := readWingetIndex(ctx, db)
+	if err != nil {
+		return nil, "", err
+	}
+	ids := make(map[string]string, len(apps))
+	for _, a := range apps {
+		ids[strings.ToLower(a.ID)] = a.ID
+	}
+	currentIndex.Store(&wingetIndex{url: url, base: cdnBase(url), apps: apps, source: src, hashes: hashes, ids: ids, signer: signer,
+		fetchedAt: time.Now(), versions: map[string][]cdnVersion{}})
+	return apps, src, nil
 }
 
-func readWingetIndex(ctx context.Context, path string) ([]intel.App, string, error) {
+// verifyWingetIndex returns Public/index.db of the winget source package once
+// it verifies as signed by Microsoft (tests replace it for unsigned fixtures).
+var verifyWingetIndex = func(msix string) ([]byte, *authenticode.Result, error) {
+	// Microsoft's Windows Store signature under Microsoft's own root only.
+	return VerifiedMSIXMember(msix, "Public/index.db", "Microsoft Corporation", maxWingetDownload,
+		authenticode.Options{Roots: authenticode.EmbeddedRoots(), StoreSigned: true})
+}
+
+func readWingetIndex(ctx context.Context, path string) ([]intel.App, string, map[string]string, error) {
 	// Downloaded content: open read-only, immutable, without trusting the schema.
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&immutable=1&_pragma=trusted_schema(0)&_pragma=query_only(1)")
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	defer db.Close()
 	var major, written string
 	db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE name='majorVersion'`).Scan(&major)
 	db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE name='lastwritetime'`).Scan(&written)
 	if major != "2" {
-		return nil, "", fmt.Errorf("winget index: schema major version %q, want 2", major)
+		return nil, "", nil, fmt.Errorf("winget index: schema major version %q, want 2", major)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT rowid, id, name, latest_version, COALESCE(arp_min_version,''), COALESCE(arp_max_version,'') FROM packages`)
+	rows, err := db.QueryContext(ctx, `SELECT rowid, id, name, latest_version, COALESCE(arp_min_version,''), COALESCE(arp_max_version,''), lower(hex(COALESCE(hash,''))) FROM packages`)
 	if err != nil {
-		return nil, "", fmt.Errorf("winget index: %w", err)
+		return nil, "", nil, fmt.Errorf("winget index: %w", err)
 	}
 	apps := map[int64]*intel.App{}
+	hashes := map[string]string{} // lower-case id -> SHA-256 of its CDN versionData
 	var order []int64
 	for rows.Next() {
 		var id int64
 		a := &intel.App{}
-		if err := rows.Scan(&id, &a.ID, &a.Name, &a.Version, &a.ARPMin, &a.ARPMax); err != nil {
+		var h string
+		if err := rows.Scan(&id, &a.ID, &a.Name, &a.Version, &a.ARPMin, &a.ARPMax, &h); err != nil {
 			rows.Close()
-			return nil, "", err
+			return nil, "", nil, err
+		}
+		if len(h) == 64 {
+			hashes[strings.ToLower(a.ID)] = h
 		}
 		apps[id] = a
 		order = append(order, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	for table, set := range map[string]func(*intel.App, string){
 		"productcodes2":    func(a *intel.App, v string) { a.Codes = append(a.Codes, strings.ToLower(v)) },
@@ -202,14 +240,14 @@ func readWingetIndex(ctx context.Context, path string) ([]intel.App, string, err
 		col := map[string]string{"productcodes2": "productcode", "norm_names2": "norm_name", "norm_publishers2": "norm_publisher"}[table]
 		rs, err := db.QueryContext(ctx, `SELECT package, `+col+` FROM `+table)
 		if err != nil {
-			return nil, "", fmt.Errorf("winget index: %w", err)
+			return nil, "", nil, fmt.Errorf("winget index: %w", err)
 		}
 		for rs.Next() {
 			var pkg int64
 			var v string
 			if err := rs.Scan(&pkg, &v); err != nil {
 				rs.Close()
-				return nil, "", err
+				return nil, "", nil, err
 			}
 			if a := apps[pkg]; a != nil && v != "" {
 				set(a, v)
@@ -217,7 +255,7 @@ func readWingetIndex(ctx context.Context, path string) ([]intel.App, string, err
 		}
 		rs.Close()
 		if err := rs.Err(); err != nil {
-			return nil, "", err
+			return nil, "", nil, err
 		}
 	}
 	out := make([]intel.App, 0, len(order))
@@ -234,7 +272,7 @@ func readWingetIndex(ctx context.Context, path string) ([]intel.App, string, err
 	if sec, err := strconv.ParseInt(written, 10, 64); err == nil && sec > 0 {
 		src += " (" + time.Unix(sec, 0).UTC().Format(time.RFC3339) + ")"
 	}
-	return out, src, nil
+	return out, src, hashes, nil
 }
 
 func fetchFile(ctx context.Context, hc *http.Client, url, dst string, max int64) error {

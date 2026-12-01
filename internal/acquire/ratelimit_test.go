@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,14 +12,16 @@ import (
 
 // GitHub answers 429 when anonymous clients ask too often (bank, 1 Dec 2026:
 // "Import failed: winget manifest … HTTP 429"). A manifest fetch now retries,
-// waiting as long as Retry-After says (capped), and a 404 is still "not found".
+// waiting as long as Retry-After says (up to RetryAfterMax; a longer wait is
+// left to the next run), and a 404 is still "not found".
 func TestManifestRetriesRateLimit(t *testing.T) {
 	savedB, savedMax := RetryBackoff, RetryAfterMax
 	RetryBackoff = func(int) time.Duration { return time.Millisecond }
-	RetryAfterMax = 50 * time.Millisecond
+	RetryAfterMax = 2 * time.Second
 	defer func() { RetryBackoff, RetryAfterMax = savedB, savedMax }()
 	var calls atomic.Int32
-	var waited time.Time
+	var retryAfter atomic.Value
+	retryAfter.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/missing.yaml":
@@ -26,15 +29,16 @@ func TestManifestRetriesRateLimit(t *testing.T) {
 			return
 		}
 		if calls.Add(1) <= 3 {
-			w.Header().Set("Retry-After", "1") // 1 s, capped to 50 ms here
+			if v := retryAfter.Load().(string); v != "" {
+				w.Header().Set("Retry-After", v)
+			}
 			w.WriteHeader(http.StatusTooManyRequests)
-			waited = time.Now()
 			return
 		}
 		w.Write([]byte("PackageIdentifier: Google.Chrome.EXE\n"))
 	}))
 	defer srv.Close()
-	start := time.Now()
+	// Three 429s, then the answer: more attempts than for other failures.
 	b, err := getManifest(context.Background(), srv.Client(), srv.URL+"/m.yaml")
 	if err != nil || len(b) == 0 {
 		t.Fatalf("after three 429s: %v", err)
@@ -42,16 +46,32 @@ func TestManifestRetriesRateLimit(t *testing.T) {
 	if calls.Load() != 4 {
 		t.Fatalf("calls: %d", calls.Load())
 	}
-	if el := time.Since(start); el < 3*40*time.Millisecond {
+	// Retry-After within the limit is honoured.
+	calls.Store(2)
+	retryAfter.Store("1")
+	start := time.Now()
+	if _, err := getManifest(context.Background(), srv.Client(), srv.URL+"/m.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if el := time.Since(start); el < 900*time.Millisecond {
 		t.Fatalf("Retry-After not honoured: %v", el)
 	}
-	_ = waited
+	// Retry-After beyond the limit: no wait, no further attempts; still a
+	// rate-limit error.
+	calls.Store(0)
+	retryAfter.Store("3600")
+	start = time.Now()
+	_, err = getManifest(context.Background(), srv.Client(), srv.URL+"/m.yaml")
+	if !IsRateLimited(err) || !strings.Contains(err.Error(), "asked to wait 1h0m0s") || calls.Load() != 1 || time.Since(start) > time.Second {
+		t.Fatalf("long Retry-After: %v after %d calls", err, calls.Load())
+	}
+	retryAfter.Store("")
 	if _, err := getManifest(context.Background(), srv.Client(), srv.URL+"/missing.yaml"); err != ErrWingetNotFound {
 		t.Fatalf("404: %v", err)
 	}
 	// Always 429: a rate-limit error after the attempts, recognisable as such.
 	calls.Store(-100)
-	if _, err := getManifest(context.Background(), srv.Client(), srv.URL+"/m.yaml"); !IsRateLimited(err) {
+	if _, err := getManifest(context.Background(), srv.Client(), srv.URL+"/m.yaml"); !IsRateLimited(err) || !strings.Contains(err.Error(), "after 5 attempts") {
 		t.Fatalf("persistent 429: %v", err)
 	}
 }
@@ -86,6 +106,9 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 	if d := parseRetryAfter(now.Add(time.Minute).Format(http.TimeFormat), now); d != time.Minute {
 		t.Errorf("date: %v", d)
+	}
+	if d := parseRetryAfter("10000000000", now); d < time.Hour {
+		t.Fatalf("huge Retry-After read as %v (overflow)", d)
 	}
 	if d := parseRetryAfter("soon", now); d != 0 {
 		t.Errorf("junk: %v", d)

@@ -26,7 +26,11 @@ pmctl fetch-url      -url https://vendor/x.msi -sha256 <hex> -package-id X -titl
                      [-os windows|linux|macos] -severity important
                      [-version v] [-release-date YYYY-MM-DD] [-arch any] [-supersedes KB1,KB2]
                      [-min-build n] [-max-build n] [-file name] -out downloads/ -spec spec.json
+pmctl doctor         [-config acquire.json] [-timeout 20s]
 ```
+
+`pmctl doctor` checks that this host can reach every site `pmctl auto` uses: see
+[Checking connectivity](#checking-connectivity-pmctl-doctor).
 
 `fetch-url` kinds and their required flags:
 
@@ -96,7 +100,10 @@ signature protect the file all the way to the endpoint.
 ## Downloads
 
 - Files are written to `<out>/<name>.part`, flushed to disk, verified, and only then renamed into place.
-- If a run is interrupted (for example with Ctrl-C) or stalls, the `.part` file is kept. The next run
+- If the connection breaks or stalls, or the site answers HTTP 429 or 5xx, the download is retried in
+  the same run (up to 3 attempts, 5 after a 429; see [Retries, limits and site health](#retries-limits-and-site-health)),
+  each attempt resuming the `.part` file with an HTTP `Range` request. A full disk is not retried.
+- If a run is interrupted (for example with Ctrl-C), the `.part` file is kept. The next run
   resumes it with an HTTP `Range` request.
   - If the server ignores `Range`, the download restarts from the beginning.
   - If a resumed file fails verification, it is deleted and downloaded once more from scratch.
@@ -106,8 +113,8 @@ signature protect the file all the way to the endpoint.
 - If the target file already exists and matches the expected hash, it is reused. If it does not match
   (an unversioned vendor URL now serves a new build under the same file name, or the file is damaged),
   it is deleted and downloaded again; the new file must match the expected hash like any download.
-- Catalog and MSRC page/API requests are retried up to 3 times (backoff 2 s, 8 s) on transport errors,
-  timeouts, HTTP 429 and 5xx. A 404 is not retried.
+- Page and API requests (Catalog, MSRC, winget) are retried on transport errors, timeouts, HTTP 429
+  and 5xx: see [Retries, limits and site health](#retries-limits-and-site-health). A 404 is not retried.
 - **Oracle JDK** (`download.oracle.com/java/<release>/...`, e.g. winget `Oracle.JDK.21`). Oracle serves
   the current update of a release only at `/java/21/latest/jdk-21_<platform>_bin.msi` and moves an
   update to `/java/21/archive/jdk-21.0.12_<platform>_bin.msi` once a newer one ships. winget manifests
@@ -136,6 +143,66 @@ isolated server holds it back on endpoints that do not have them yet. Checkpoint
 `supersedes`. Any other extra file (not `.msu`, or without its own KB) is skipped with a warning.
 `pmctl auto` does not download or send a checkpoint package again once it was delivered (it stays a
 prerequisite of later updates).
+
+### Retries, limits and site health
+
+Every request of a `pmctl auto` run (pages, APIs, winget details, installer downloads, redirects
+included) goes through one per-run layer (`internal/acquire/hosthealth.go`, `http.go`):
+
+| What | Limit |
+|---|---|
+| Attempts per request | 3; 5 once the site answered HTTP 429 |
+| Wait between attempts | 2 s, 8 s, 18 s, 32 s, each randomly 0.5× to 1.5× (so parallel workers do not retry together) |
+| Server's `Retry-After` | honoured when longer than that wait, up to 2 minutes. A site asking for longer is not waited for: the item fails at once with "the site asked to wait 1h0m0s (more than the 2m0s limit), next run will retry", and the site is paused |
+| Requests to one site at once | 4 (a slot is held until the response is read, so a long download counts) |
+| Circuit breaker | after 5 failed attempts in a row to one site (connection errors, timeouts, HTTP 429, 5xx), the site is **paused for the rest of the run**: further requests fail at once ("raw.githubusercontent.com paused for the rest of this run: 5 failed attempts in a row (last: HTTP 429)") and are retried next run. Any successful answer (including a 404) resets the count. Requests refused by the network policy, and runs cancelled by us, do not count |
+| Not retried | 404 and other 4xx answers, the network policy's refusals, a paused site, the policy's per-run download limit, certificate errors (untrusted, expired, wrong name), a full disk, a hash or signature mismatch |
+
+5 attempts is the 429 budget of a single request, so one rate-limited request may use all of its
+retries before its site is paused. Other sites are not affected by a paused one. Every run starts
+with all sites available.
+
+**Site health in the run report.** The report (`pmctl auto` output and `auto-log.jsonl`) has
+`source_health`: per site, `requests` (attempts), `failures`, `rate_limited`, and `paused` with
+`pause_reason`. Each site with failures also adds a warning, which the console shows with the run:
+`site raw.githubusercontent.com: 5 of 7 requests failed (5 rate-limited); paused for the rest of the run: ...`.
+
+### Checking connectivity: `pmctl doctor`
+
+Run it on the acquisition host when downloads fail, after a firewall or proxy change, or before
+going live:
+
+```text
+$ pmctl doctor -config /etc/offpatch/acquire.json
+SITE                                  DNS     PROXY  TLS ISSUED BY                    HTTP  TIME    RESULT
+cdn.winget.microsoft.com              2 addr  none   Microsoft TLS G2 RSA CA OCSP 02  206   31ms    ok
+raw.githubusercontent.com             8 addr  none   YR1                              404   25ms    ok
+www.catalog.update.microsoft.com      2 addr  none   Microsoft TLS G2 RSA CA OCSP 16  200   893ms   ok
+api.msrc.microsoft.com                2 addr  none   GeoTrust TLS RSA CA G1           404   1.006s  ok
+catalog.s.download.windowsupdate.com  4 addr  none   Microsoft TLS G2 ECC CA OCSP 02  206   64ms    ok
+download.microsoft.com                2 addr  none   Microsoft TLS G2 RSA CA OCSP 04  400   26ms    ok
+
+TLS inspection: not detected.
+Proxy: none (HTTPS_PROXY / NO_PROXY not set).
+6 of 6 sites reachable.
+```
+
+- **Sites:** the winget index, the winget manifests, the Catalog and its download host, MSRC,
+  download.microsoft.com, the hosts of the configured `apps`, and the exact names in
+  `allowed_source_hosts`. Without a config file it checks the built-in sites.
+- **One request per site**, no retries: a 1-byte range request through the same guarded client as
+  `pmctl auto`, so the winget index is not downloaded and rate limits are not spent. Any answer from
+  200 to 499 means reachable (a 404 for the probe address is fine).
+- **Causes it names:** DNS failure, proxy login required (407), rate limited now (429, with
+  `Retry-After`), the site's own error (5xx), a timeout (a firewall dropping the connection), a
+  certificate not trusted (a TLS-inspecting firewall whose CA is not installed here), a certificate
+  for another name, an expired certificate (with this machine's clock).
+- **TLS inspection** is reported as likely when a certificate comes from a known inspecting
+  firewall or proxy (Fortinet, Palo Alto, Zscaler, Sophos, Check Point, Forcepoint, Netskope, Trend
+  Micro, ...), or when every site has a certificate from the same issuer (GitHub and Microsoft use
+  different public CAs). It does not weaken pmctl's checks (signatures and SHA-256), but the firewall
+  must allow these sites and its CA must be trusted by this machine.
+- Exit code 0 when every site is reachable, 1 otherwise.
 
 ## Limits and known gaps
 
@@ -248,7 +315,7 @@ Other behaviour:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `github_token_file` | — | file with a GitHub token (any account, no scopes), one line, mode 0600. Sent only to GitHub's hosts (`raw.githubusercontent.com`, `api.github.com`, `github.com`): GitHub then allows far more manifest requests per hour than for anonymous clients (fewer HTTP 429 "Import failed" items) |
+| `github_token_file` | — | file with a GitHub token (any account, no scopes), one line, mode 0600. Sent only to GitHub's hosts (`raw.githubusercontent.com`, `api.github.com`, `github.com`): GitHub then allows far more manifest requests per hour than for anonymous clients. Rarely needed now that winget details come from Microsoft's CDN (below); it helps only for the GitHub fallback |
 | `max_bundle_bytes` | `30064771072` (28 GiB) | maximum size of one bundle; keep it below the server's `max_bundle_bytes` (32 GiB) |
 | `max_bundle_packages` | `450` | maximum packages per bundle (1–500; the server's `max_files` is 500) |
 | `run_timeout` | `"6h"` | deadline for the whole run |
@@ -271,6 +338,56 @@ Tested:
 - `internal/acquire/robust_test.go`: checkpoint packaging from a synthetic two-file download dialog (`testdata/downloaddialog-checkpoint.html`), stale same-name file replaced, mismatched `.part` dropped, retries on 503, 404 detection. `internal/transfer/robust_test.go`: stale `.part` in the drop directory, gateway command timeout.
 - A live **dry run** (read-only) against the real MSRC feed and the Firefox/Chrome version feeds listed the expected KBs and versions, and skipped three superseded September CUs. No live payload was downloaded.
 
+### winget app details: Microsoft's signed index and CDN
+
+Installer details for winget apps (requests, policy apps and the Library) come from the same place
+the `winget` client itself uses: Microsoft's CDN (`cdn.winget.microsoft.com`), checked end to end
+against Microsoft's signature. GitHub (`raw.githubusercontent.com`, which rate-limits anonymous
+clients per address: the HTTP 429 "Import failed" items) is only a fallback.
+
+At the start of each run (before any app is fetched), pmctl loads the winget index
+(`https://cdn.winget.microsoft.com/cache/source2.msix`, about 20 MB; reused within a run and for
+2 hours) and verifies every link of this chain:
+
+1. **The index package's signature.** `source2.msix` is an MSIX package signed by Microsoft. pmctl
+   checks its `AppxSignature.p7x` in pure Go: the PKCS#7 signature, the signing certificate chained
+   to a Microsoft root (Microsoft Marketplace CA G 022 → Microsoft MarketPlace PCA 2011 → Microsoft
+   Root Certificate Authority 2011; Windows Store code-signing usage), and the signer organisation
+   `Microsoft Corporation`.
+2. **The block map.** The signature covers the SHA-256 of `AppxBlockMap.xml`; the block map holds the
+   SHA-256 of every 64 KiB block of every file in the package. pmctl checks every block of
+   `Public/index.db` (the package's database) against it. A single changed byte is refused.
+3. **The app's version list.** `index.db` holds, for each app, the SHA-256 of its version list
+   (`packages/<id>/<hash>/versionData.mszyml`). pmctl downloads that file from the CDN and accepts
+   it only if its SHA-256 matches.
+4. **The manifest.** The version list gives, per version, the manifest's path and SHA-256. pmctl
+   downloads the manifest (one merged file: installers and en-US texts) and accepts it only if its
+   SHA-256 matches.
+5. **The installer.** As before, the installer must match the manifest's `InstallerSha256`, and EXE,
+   MSIX and portable installers must also carry a valid, pinned Authenticode signature.
+
+So every installer detail is traced back to Microsoft's signature, not just to TLS. Each lookup is
+two small requests to Microsoft's CDN, which does not rate-limit like GitHub (a live check of 214
+apps took 429 requests to the CDN and none to GitHub).
+
+**Fallback rules:**
+
+- **GitHub is used only when the CDN cannot answer:** the index could not be loaded this run (a
+  warning: "winget index not loaded (...): app details come from GitHub this run"), the app is not
+  in the index, the index has no version list for it, the requested version is not listed (e.g. a
+  version winget has since removed), or the CDN answers 404.
+- **A failed check never falls back.** A version list or manifest whose SHA-256 differs from what the
+  signed index says, an index whose signature or block map does not verify, or a bad manifest path
+  is an error for that item (`winget CDN content does not match the signed index`); pmctl does not
+  try GitHub instead, so an attacker cannot force the weaker path by tampering.
+- `winget_manifests_url` (a mirror) or a policy-set manifests address turns the CDN off for manifests:
+  pmctl then reads the configured address, as before.
+- An index that does not verify is not used for the app list either: the intelligence feed reports
+  it instead of sending an unverified list.
+
+Code: `internal/acquire/wingetcdn.go` (version lists, manifests, MSZIP), `msix.go` (block map),
+`authenticode/appx.go` (MSIX signature), `intel.go` (index load and reuse).
+
 ### The Library (update intelligence)
 
 Besides the newest version of every winget package (`apps`), update intelligence carries `resolved`: installer and description details for a chosen set of packages, so the console's **Library** can show what can be imported, and how, before anyone requests it. For each package pmctl reads the newest version's winget installer manifest and its defaultLocale manifest (`<id>.locale.en-US.yaml`, else the `DefaultLocale` the version manifest names) and records:
@@ -280,7 +397,7 @@ Besides the newest version of every winget package (`apps`), update intelligence
 
 **Which packages:** the configured ones (`intel.library` and the `winget_id` of `apps` entries), every app id an acquisition request ever asked for (kept in `state.json` `requested_apps`; on the first run also read from `<requests>/done/`), and a built-in list of 288 common enterprise packages (browsers, archivers, PDF readers, meeting clients, Java runtimes, Python, Git, PuTTY, WinSCP, KeePass, Wireshark, VS Code, Visual C++ runtimes, ...; `cmd/pmctl/library_common.go`). Ids missing from the winget index are skipped (a warning for configured and requested ones).
 
-**Cost:** each package version is looked up once: entries are cached by `id@version` in `state.json` (`library`; only the newest version of each id is kept). At most 60 new lookups happen per run by default (`library_max_lookups`, up to 300; configured first, then requested, newest first, then the built-in list); the rest follow on the next runs. Each lookup is two requests to `raw.githubusercontent.com`, which limits anonymous clients: the first HTTP 429 ("too many requests") stops the lookups for that run (one warning; the rest next run), and every winget manifest fetch retries a 429, waiting as long as GitHub's `Retry-After` says (at most 2 minutes, 5 attempts). Requested imports are fetched before the Library in each run. A GitHub token (`github_token_file`, below) raises GitHub's limit a lot. A failed lookup is a warning (at most 10 listed, then "+N more") and is retried next run; it never marks the intelligence feed failed. The feed shows e.g. `..., 212 in the library` and `library: 212 packages (131 importable), 37 looked up`.
+**Cost:** each package version is looked up once: entries are cached by `id@version` in `state.json` (`library`; only the newest version of each id is kept). At most 60 new lookups happen per run by default (`library_max_lookups`, up to 300; configured first, then requested, newest first, then the built-in list); the rest follow on the next runs. Each lookup is two requests to Microsoft's CDN ([above](#winget-app-details-microsofts-signed-index-and-cdn)), or to `raw.githubusercontent.com` in the fallback cases. The first HTTP 429 ("too many requests"), or a [paused](#retries-limits-and-site-health) site, stops the lookups for that run (one warning; the rest next run), and every request retries a 429 within the [limits](#retries-limits-and-site-health). Microsoft updates, configured apps, policy apps and acquisition requests are all fetched before the Library in each run, so a busy Library never delays them. A GitHub token (`github_token_file`) raises GitHub's limit for the fallback. A failed lookup is a warning (at most 10 listed, then "+N more") and is retried next run; it never marks the intelligence feed failed. The feed shows e.g. `..., 212 in the library` and `library: 212 packages (131 importable), 37 looked up`.
 
 **Importable** (the rule the console shows; `intel.Importable`, which `acquire.LibraryImportable` and pmctl's installer choice `acquire.PickInstaller` apply too, so they always agree): "yes" if, for the architecture needed (for an app nobody has installed yet: any architecture),
 
@@ -338,7 +455,7 @@ The console's **Updates** page lists everything the fleet is missing according t
    - `pmctl auto -only-requests` handles just the requests directory: no Microsoft feeds, configured apps or update intelligence. Bundles, retention, the run lock and the status report work as usual; the report carries the warning "requests-only run" and only `request` feeds. The single-server install runs it from `offpatch-acquire-requests.path` as soon as a request appears; the hourly run still does everything.
 3. **Fetch (acquisition zone).** The next `pmctl auto` run reads every `*.json` in that directory:
    - **Apps:** for each `winget_id` and each requested architecture (`x64`, `x86`, `arm64`, taken from the endpoints that have the app; for an app no endpoint has, the architecture the operator chose when importing it from the Library):
-     - pmctl downloads the per-version installer manifest from the winget community repository (`manifests/<l>/<Publisher>/<Name>/<version>/<id>.installer.yaml`, falling back to the singleton `<id>.yaml`) over HTTPS.
+     - pmctl reads the version's winget manifest from Microsoft's CDN, verified against the Microsoft-signed index ([details](#winget-app-details-microsofts-signed-index-and-cdn)). Only when the CDN does not have it, it falls back to the winget community repository on GitHub (`manifests/<l>/<Publisher>/<Name>/<version>/<id>.installer.yaml`, falling back to the singleton `<id>.yaml`) over HTTPS.
      - It picks the **MSI** installer for that architecture (`InstallerType` `msi` or `wix`; machine scope and a neutral or en-US locale preferred). Without one it takes, in the importable rule's order, a machine-wide **EXE** installer (`acquire.PickEXE`, a `kind: exe` package: see [EXE installers](#exe-installers-kind-exe)), an **MSIX** package (`kind: msix`), a **per-user** EXE installer (`kind: exe`, `exe.scope: user`) or a **portable** app (`kind: portable`).
      - x64 endpoints fall back to a 32-bit MSI, with a warning, when no x64 MSI exists.
      - It downloads the installer over HTTPS and accepts it only if it matches the manifest's `InstallerSha256`.
@@ -380,6 +497,17 @@ The console's **Updates** page lists everything the fleet is missing according t
   | `already_sent` | Sent for this same request by an earlier run (the request was kept because another item failed). | `sent for this request in bundle b-20261017-0003` |
   | `unsupported` | Can never be fetched this way; not retried. Console: "Can't import: <reason>". | `no supported installer for x86 in winget (only pwa)`, `EXE installer without a documented silent switch (winget EXE installer (exe) for x64)`, `the installer's Authenticode signature is not valid: ...`, `winget no longer lists version 1.2.3`, `MSI has no ProductCode`, `KB5044273 not in the Microsoft Update Catalog for build 22000 x64` |
   | `failed` | Transient; the request stays and the next run retries it. Console: "Import failed: <reason>". | `SHA-256 mismatch: the download does not match the published hash`, `GET https://...: HTTP 503`, `downloaded but not sent: ...`, `the run reached its time limit before this finished; retried next run` |
+
+  A `failed` item also has `cause` when the failure was a network one (`rate_limited`: HTTP 429; `site_paused`: the run paused the site, see [Retries, limits and site health](#retries-limits-and-site-health); `site_error`: HTTP 5xx; `connection`: the connection failed, broke, stalled or timed out) and `retry_after` (RFC 3339) when the site said how long to wait. The report's `sites` lists every site the run used with `requests`, `failures`, `rate_limited`, `paused`, `pause_reason` and `retry_after`. Older servers ignore these fields.
+
+  **What the console shows for a failed import.** Under "Import failed: <reason>" (Imports, Updates, Library) it says when the item is tried again, without anyone asking:
+  - "Retries automatically at the next download run, expected around 15:00 (in 38 min)". The server estimates the next run from the usual gap between recent scheduled runs (runs started by a request or by Run now are left out); past that time it says the run is overdue and to check the downloader.
+  - With `retry_after` in the future: "The site limited our requests. It asked us to wait until 15:02 (in 23 min); the first download run after that retries it automatically".
+  - **Try now** (super admins, when this server hands runs to the downloader: `acquisition_requests_dir`, e.g. the single-server install) queues a download run at once (`POST /api/acquisition/run`), which retries every failed import. It is disabled, with a countdown ("Try now · in 23 min"), while a site's wait lasts: a try before then fails again. After a click every hint says a run was requested until a status report shows it ran.
+  - When the downloader runs on another machine, the hint says to ask its team to run `pmctl auto` there if it is urgent: the console cannot start it across the one-way transfer.
+  - A failed item no longer offers "Try again" (a new request): its request is still queued and the next run retries it anyway. "Ask again" stays for items **not picked up**.
+
+  The Imports page also shows the **Next run** estimate for each acquisition source and a **Sites with problems** table (requests, failures, rate limits, paused or not, and when each site can be retried).
 
   A package fetched this run counts as `fetched` only if a sent bundle carried it; a failed send or a package left out at build time makes it `failed`. For an app with several architectures, any failed architecture makes the item `failed`, else any fetched one `fetched`; reasons are prefixed with the architecture (`x86: no MSI installer for x86 in winget`). The full error text stays under `failures` and `warnings`.
 - **A request is explicit:** its items are fetched and sent again even if `state.json` says an earlier run, or the regular Microsoft/app feeds, already sent them. This is how a package that was rejected on the isolated side is imported again: export a new request for it. Only what was already sent for *this* request (while it is retried because of a failed item) is not sent twice; that is kept in `state.json` under `request_sent` and dropped once the request moves to `done/` or its file is gone.

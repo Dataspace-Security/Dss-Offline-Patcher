@@ -134,7 +134,7 @@ func topLevelScalars(b []byte) map[string]string {
 // Only installers pmctl could fetch are listed: an https URL and, for
 // MSI-type installers, a SHA-256 to check the download against.
 func ResolveWinget(ctx context.Context, hc *http.Client, base, id, version string, now time.Time) (intel.Resolved, error) {
-	m, _, err := FetchWingetManifest(ctx, hc, base, id, version)
+	m, _, merged, err := fetchWingetManifest(ctx, hc, base, id, version)
 	if err != nil {
 		return intel.Resolved{}, err
 	}
@@ -173,7 +173,16 @@ func ResolveWinget(ctx context.Context, hc *http.Client, base, id, version strin
 		seen[ri] = true
 		r.Installers = append(r.Installers, ri)
 	}
-	loc, err := FetchWingetLocale(ctx, hc, base, m.ID, m.Version)
+	var loc *WingetLocale
+	if merged != nil {
+		// The CDN's merged manifest carries the locale fields itself: no
+		// second request.
+		f := topLevelScalars(merged)
+		loc = &WingetLocale{Publisher: f["Publisher"], PackageName: f["PackageName"], PublisherURL: f["PublisherUrl"], PackageURL: f["PackageUrl"],
+			License: f["License"], ShortDescription: f["ShortDescription"], Description: f["Description"]}
+	} else {
+		loc, err = FetchWingetLocale(ctx, hc, base, m.ID, m.Version)
+	}
 	if err == nil {
 		if loc.Publisher != "" {
 			r.Publisher = libText(loc.Publisher, maxLibraryName)

@@ -4,8 +4,11 @@ import (
 	"archive/zip"
 	"context"
 	"database/sql"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"offpatch/internal/acquire/authenticode"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,6 +91,30 @@ func TestReadWingetIndex(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
 	defer srv.Close()
 
+	// An unsigned index is never used.
+	currentIndex.Store(nil)
+	if _, _, err := WingetApps(context.Background(), srv.Client(), srv.URL+"/source2.msix", filepath.Join(dir, "work")); !errors.Is(err, ErrWingetIndexUnverified) {
+		t.Fatalf("unsigned index accepted: %v", err)
+	}
+	// ... and then no manifest is taken this run, not even from GitHub.
+	if _, _, err := cdnManifest(context.Background(), srv.Client(), "Google.Chrome", "1.0"); !errors.Is(err, ErrWingetIndexUnverified) {
+		t.Fatalf("manifest lookup after a forged index: %v", err)
+	}
+	indexRefused.Store(nil)
+	// As if Microsoft had signed it (signature checks: authenticode/appx_test.go, msix_test.go).
+	saved := verifyWingetIndex
+	verifyWingetIndex = func(msix string) ([]byte, *authenticode.Result, error) {
+		zr, err := zip.OpenReader(msix)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer zr.Close()
+		rc, _ := zr.File[0].Open()
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		return b, &authenticode.Result{Signer: "Microsoft Corporation", Organization: "Microsoft Corporation"}, err
+	}
+	defer func() { verifyWingetIndex = saved; currentIndex.Store(nil) }()
 	apps, src, err := WingetApps(context.Background(), srv.Client(), srv.URL+"/source2.msix", filepath.Join(dir, "work"))
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +130,7 @@ func TestReadWingetIndex(t *testing.T) {
 		t.Errorf("vlc: %+v", vlc)
 	}
 
+	currentIndex.Store(nil)
 	srvBad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "nope", 404) }))
 	defer srvBad.Close()
 	if _, _, err := WingetApps(context.Background(), srvBad.Client(), srvBad.URL, filepath.Join(dir, "work2")); err == nil {

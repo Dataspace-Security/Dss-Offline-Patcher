@@ -128,9 +128,41 @@ func (c *autoConfig) checkVendorURL(raw string) error {
 	return c.netFor().vendor.CheckRawURL(raw)
 }
 
-// guarded wraps hc in the SSRF guard.
+// guarded wraps hc in the SSRF guard and the run's per-site limits and
+// circuit breaker (acquire.HostHealth).
 func (c *autoConfig) guarded(hc *http.Client) *http.Client {
-	return c.netFor().base.Client(hc)
+	return c.healthFor().Client(c.netFor().base.Client(hc))
+}
+
+func (c *autoConfig) healthFor() *acquire.HostHealth {
+	if c.health == nil {
+		c.health = &acquire.HostHealth{}
+	}
+	return c.health
+}
+
+// sourceHealth puts the run's per-site health in the report, and a warning
+// for every site that failed or was paused (the console shows warnings).
+func sourceHealth(c *autoConfig, rep *autoReport) {
+	if c.health == nil {
+		return
+	}
+	rep.SourceHealth = c.health.Snapshot()
+	for _, h := range rep.SourceHealth {
+		if h.Failures == 0 && !h.Paused {
+			continue
+		}
+		w := fmt.Sprintf("site %s: %d of %d requests failed", h.Host, h.Failures, h.Requests)
+		if h.RateLimited > 0 {
+			w += fmt.Sprintf(" (%d rate-limited)", h.RateLimited)
+		}
+		if h.Paused {
+			w += "; paused for the rest of the run: " + h.PauseReason
+		} else if h.LastError != "" {
+			w += "; last: " + h.LastError
+		}
+		rep.Warnings = append(rep.Warnings, w)
+	}
 }
 
 // sourceClient: hc, held to allowed_source_hosts when the policy set the

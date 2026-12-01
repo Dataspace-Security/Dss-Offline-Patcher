@@ -38,6 +38,7 @@ import (
 	_ "embed"
 	"encoding/asn1"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -72,7 +73,31 @@ type Options struct {
 	Roots *x509.CertPool
 	// Now is the verification time when there is no timestamp; zero = now.
 	Now time.Time
+	// StoreSigned (MSIX packages, e.g. the winget index): the signer must
+	// have the Windows Store purpose and chain to one of Microsoft's own
+	// root certificates shipped here (by fingerprint, not by name), whatever
+	// else Roots trusts (a TLS-inspecting proxy's CA in the system store
+	// must never vouch for it).
+	StoreSigned bool
 }
+
+// microsoftRoots: SHA-256 of the Microsoft root certificates in roots.pem.
+var microsoftRoots = func() map[[32]byte]bool {
+	m := map[[32]byte]bool{}
+	rest := rootsPEM
+	for {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err == nil && strings.HasPrefix(c.Subject.CommonName, "Microsoft Root Certificate Authority") {
+			m[sha256.Sum256(c.Raw)] = true
+		}
+	}
+	return m
+}()
 
 // ErrDigestMismatch: the file changed after it was signed.
 var ErrDigestMismatch = errors.New("Authenticode digest does not match the file (modified after signing)")

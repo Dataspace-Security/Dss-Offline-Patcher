@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"offpatch/internal/acqrequest"
 	"offpatch/internal/acqstatus"
@@ -43,6 +44,10 @@ func unsupportedItem(reason, full string) error {
 type itemOutcome struct {
 	result string // acqstatus.Item*
 	reason string
+	// cause, retryAt: a failure's network cause and the earliest time the
+	// site said another try can work (acquire.RetryInfo).
+	cause   string
+	retryAt time.Time
 }
 
 type itemPart struct {
@@ -67,7 +72,8 @@ func classify(err error) itemOutcome {
 	if errors.As(err, &un) {
 		return itemOutcome{result: acqstatus.ItemUnsupported, reason: shortReason(un.Reason)}
 	}
-	return itemOutcome{result: acqstatus.ItemFailed, reason: failureReason(err)}
+	cause, at := acquire.RetryInfo(err, autoNow())
+	return itemOutcome{result: acqstatus.ItemFailed, reason: failureReason(err), cause: cause, retryAt: at}
 }
 
 // failureReason is the short reason for a transient failure.
@@ -242,6 +248,24 @@ func mergeParts(rid string, it requestItem) acqstatus.ItemResult {
 		}
 	}
 	r.Reason = shortReason(strings.Join(reasons, "; "))
+	if r.Result == acqstatus.ItemFailed {
+		// The cause of the first failed part; the latest time a site gave.
+		var at time.Time
+		for _, p := range it.parts {
+			if p.out.result != acqstatus.ItemFailed {
+				continue
+			}
+			if r.Cause == "" {
+				r.Cause = p.out.cause
+			}
+			if p.out.retryAt.After(at) {
+				at = p.out.retryAt
+			}
+		}
+		if !at.IsZero() {
+			r.RetryAfter = at.UTC().Format(time.RFC3339)
+		}
+	}
 	return r
 }
 

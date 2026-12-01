@@ -112,12 +112,51 @@ func WingetManifestURLs(base, id, version string) []string {
 // FetchWingetManifest downloads and parses the installer manifest for
 // id@version over HTTPS. It returns ErrWingetNotFound if neither form exists.
 func FetchWingetManifest(ctx context.Context, hc *http.Client, base, id, version string) (*WingetManifest, string, error) {
+	m, u, _, err := fetchWingetManifest(ctx, hc, base, id, version)
+	return m, u, err
+}
+
+// fetchWingetManifest returns the parsed manifest, its URL and, for a merged
+// manifest from the winget CDN (which also carries the locale fields), its
+// body. Default source: Microsoft's CDN, verified through the signed index
+// (wingetcdn.go); GitHub only when the CDN has no answer for this package or
+// version. A configured mirror (base) is used as it is.
+func fetchWingetManifest(ctx context.Context, hc *http.Client, base, id, version string) (*WingetManifest, string, []byte, error) {
 	if id == "" || version == "" {
-		return nil, "", errors.New("winget id and version are required")
+		return nil, "", nil, errors.New("winget id and version are required")
 	}
 	if hc == nil {
 		hc = DefaultHTTPClient()
 	}
+	if base == "" || strings.TrimRight(base, "/") == DefaultWingetManifestsURL {
+		body, u, err := cdnManifest(ctx, hc, id, version)
+		switch {
+		case err == nil:
+			m, perr := ParseWingetManifest(body)
+			if perr != nil {
+				return nil, u, nil, fmt.Errorf("winget manifest %s not understood (kept for retry; report it): %w", u, perr)
+			}
+			if !strings.EqualFold(m.ID, id) || m.Version != version {
+				return nil, u, nil, fmt.Errorf("winget manifest %s is for %s %s, not %s %s", u, m.ID, m.Version, id, version)
+			}
+			return m, u, body, nil
+		case !errors.Is(err, errCDNFallback):
+			// A hash mismatch is tampering, a CDN that keeps failing is an
+			// outage: neither is a reason to trust another source instead.
+			return nil, u, nil, err
+		}
+	}
+	if base == "" {
+		base = githubManifestsBase
+	}
+	m, u, err := githubWingetManifest(ctx, hc, base, id, version)
+	return m, u, nil, err
+}
+
+// githubManifestsBase is the fallback source (tests point it elsewhere).
+var githubManifestsBase = DefaultWingetManifestsURL
+
+func githubWingetManifest(ctx context.Context, hc *http.Client, base, id, version string) (*WingetManifest, string, error) {
 	for _, u := range WingetManifestURLs(base, id, version) {
 		if !strings.HasPrefix(u, "https://") {
 			return nil, "", fmt.Errorf("winget manifests URL must be https: %s", u)
@@ -171,7 +210,7 @@ func ParseWingetManifest(b []byte) (*WingetManifest, error) {
 		return nil, errors.New("manifest is not a mapping")
 	}
 	switch t := str(root, "ManifestType"); t {
-	case "installer", "singleton", "":
+	case "installer", "singleton", "merged", "": // merged: the winget CDN's form (installer + locale)
 	default:
 		return nil, fmt.Errorf("ManifestType %q is not an installer manifest", t)
 	}

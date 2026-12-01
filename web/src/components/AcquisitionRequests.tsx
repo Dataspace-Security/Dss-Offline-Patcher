@@ -5,6 +5,7 @@ import { paths } from "../paths";
 import type { AcquisitionRequestItem, AcquisitionRequestRecord } from "../types";
 import { acqStatusPill, showsReason } from "./AcqRequestStatus";
 import { RequestResultBanner } from "./RequestResultBanner";
+import { RetryHint } from "./RetryHint";
 import { useImportRequest } from "./useImportRequest";
 import { Empty, Mono, Pill, RelTime, Time, expandRowProps } from "./ui";
 import "../ops.css";
@@ -21,7 +22,8 @@ export function AcquisitionRequests({ data, error, onChanged }: {
   // The Library is the vendor's (super admin) tool.
   const isSuper = useCan("super_admin");
   const imp = useImportRequest(onChanged);
-  // "Ask again" for one item that was not picked up / failed: a new request for just that item.
+  // "Ask again" for one item that was not picked up: a new request for just that item. (A failed
+  // item stays in its request and is retried by the next run: RetryHint says when.)
   const askAgain = (i: AcquisitionRequestItem, busyKey: string) =>
     void imp.send({ apps: i.kind === "app" ? [i.key] : [], kbs: i.kind === "kb" ? [i.key] : [] }, busyKey);
   return (
@@ -36,7 +38,7 @@ export function AcquisitionRequests({ data, error, onChanged }: {
       <div className="hint">
         Every Import you send. <b>Seen</b> = the acquisition team's downloader reported working on it; <b>arrived</b> = it came back
         in a checked bundle and is in the Catalog; <b>not picked up</b> = a later download run missed it (ask again);
-        <b>can't import</b> = it cannot be fetched this way; <b>import failed</b> = the last download failed and can be tried again.
+        <b>can't import</b> = it cannot be fetched this way; <b>import failed</b> = the last download failed; the next download run tries again by itself (shown under the item).
       </div>
       {error && <div className="banner banner-warn">Request tracking is unavailable: {error}</div>}
       {imp.error && <div className="banner banner-error">Import failed: {imp.error}</div>}
@@ -84,16 +86,17 @@ export function AcquisitionRequests({ data, error, onChanged }: {
                                   <td title={s.help}>
                                     <Pill state={s.pill} label={s.label} />
                                     {i.reason && showsReason(i.status) && <div className="cell-sub">{i.reason}</div>}
+                                    {i.status === "failed" && <RetryHint cause={i.cause} retryAfter={i.retry_after} />}
                                   </td>
                                   <td className="nowrap">{i.fulfilled_at ? <RelTime value={i.fulfilled_at} /> : <span className="muted">—</span>}</td>
                                   <td>{i.package_id ? <Link to={paths.catalog(i.package_id)}><Mono>{i.package_id}</Mono></Link> : <span className="muted">—</span>}</td>
                                   {canRequest && (
                                     <td className="right">
-                                      {(i.status === "stale" || i.status === "failed") && (
+                                      {i.status === "stale" && (
                                         <button className="btn btn-sm" disabled={imp.busy !== null}
                                                 title="Send a new request for this item to the acquisition team"
                                                 onClick={() => askAgain(i, `${r.request_id}:${i.kind}:${i.key}`)}>
-                                          {imp.busy === `${r.request_id}:${i.kind}:${i.key}` ? "Sending…" : i.status === "stale" ? "Ask again" : "Try again"}
+                                          {imp.busy === `${r.request_id}:${i.kind}:${i.key}` ? "Sending…" : "Ask again"}
                                         </button>
                                       )}
                                     </td>

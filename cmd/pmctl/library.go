@@ -132,7 +132,7 @@ func resolveLibrary(ctx context.Context, hc *http.Client, base string, apps []in
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	var limited atomic.Bool // GitHub said 429: leave the rest for the next run
+	var limited atomic.Bool // a site said 429 or was paused: leave the rest for the next run
 	sem := make(chan struct{}, libraryWorkers)
 	for _, j := range todo {
 		wg.Add(1)
@@ -148,9 +148,13 @@ func resolveLibrary(ctx context.Context, hc *http.Client, base string, apps []in
 			r, err := acquire.ResolveWinget(ctx, hc, base, j.app.ID, j.app.Version, now)
 			mu.Lock()
 			defer mu.Unlock()
-			if acquire.IsRateLimited(err) {
+			if acquire.IsRateLimited(err) || errors.Is(err, acquire.ErrHostPaused) {
 				if !limited.Swap(true) {
-					warns = append(warns, "GitHub rate limit reached (HTTP 429): the remaining lookups are left for the next run (acquire.json github_token_file raises the limit)")
+					why := "rate limit reached (HTTP 429)"
+					if errors.Is(err, acquire.ErrHostPaused) {
+						why = err.Error()
+					}
+					warns = append(warns, "winget lookups stopped: "+why+"; the remaining lookups are left for the next run")
 				}
 				res.deferred++
 				return

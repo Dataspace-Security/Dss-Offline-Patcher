@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -31,6 +32,11 @@ type AcqSource struct {
 	Last   AcqRecord `json:"last"`
 	Stale  bool      `json:"stale"` // no report within StaleAfter
 	AgeHrs float64   `json:"age_hours"`
+	// NextRunExpected (RFC 3339): when the next scheduled run should start,
+	// estimated from the usual gap between recent scheduled runs; empty
+	// until there are two. RunEveryMinutes is that gap.
+	NextRunExpected string `json:"next_run_expected,omitempty"`
+	RunEveryMinutes int    `json:"run_every_minutes,omitempty"`
 }
 
 // Acquisition staleness defaults. The unattended run is hourly: on a single
@@ -104,7 +110,13 @@ func (s *Store) Acquisition(ctx context.Context, limit int) ([]AcqSource, []AcqR
 		if t, e := time.Parse(time.RFC3339, r.FinishedAt); e == nil {
 			age = s.Now().Sub(t)
 		}
-		srcs = append(srcs, AcqSource{Source: r.Source, Last: r, Stale: age > s.AcqStale(), AgeHrs: float64(int(age.Hours()*10)) / 10})
+		src := AcqSource{Source: r.Source, Last: r, Stale: age > s.AcqStale(), AgeHrs: float64(int(age.Hours()*10)) / 10}
+		if next, every, err := s.nextAcqRun(ctx, r.Source); err != nil {
+			return nil, nil, err
+		} else if !next.IsZero() {
+			src.NextRunExpected, src.RunEveryMinutes = next.UTC().Format(time.RFC3339), int(every.Minutes())
+		}
+		srcs = append(srcs, src)
 	}
 	if limit <= 0 || limit > 500 {
 		limit = 50
@@ -116,6 +128,56 @@ func (s *Store) Acquisition(ctx context.Context, limit int) ([]AcqSource, []AcqR
 	hist, err := scanAcq(rows)
 	rows.Close()
 	return srcs, hist, err
+}
+
+// nextAcqRun estimates when source's next scheduled run starts: the newest
+// scheduled run's start plus the median gap between its recent scheduled
+// runs. Runs started by a request (pmctl auto -only-requests, the request
+// watcher) or by the console's "Run now" are not on the schedule and are
+// left out. Zero when fewer than two scheduled runs are known.
+func (s *Store) nextAcqRun(ctx context.Context, source string) (next time.Time, every time.Duration, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT json_extract(report,'$.started_at') FROM acquisition_reports
+		WHERE source=? AND json_valid(report) AND json_extract(report,'$.run_request') IS NULL
+		  AND instr(COALESCE(json_extract(report,'$.warnings'),''),'requests-only run')=0
+		ORDER BY id DESC LIMIT 9`, source)
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	defer rows.Close()
+	var starts []time.Time
+	for rows.Next() {
+		var v sql.NullString
+		if err := rows.Scan(&v); err != nil {
+			return time.Time{}, 0, err
+		}
+		if t := parseTime(v.String); !t.IsZero() {
+			starts = append(starts, t)
+		}
+	}
+	if err := rows.Err(); err != nil || len(starts) < 2 {
+		return time.Time{}, 0, err
+	}
+	var gaps []time.Duration
+	for i := 0; i+1 < len(starts); i++ {
+		// A gap under 5 minutes is a re-run, not the schedule.
+		if g := starts[i].Sub(starts[i+1]); g >= 5*time.Minute {
+			gaps = append(gaps, g)
+		}
+	}
+	if len(gaps) == 0 {
+		return time.Time{}, 0, nil
+	}
+	slices.Sort(gaps)
+	every = gaps[len(gaps)/2].Round(time.Minute)
+	return starts[0].Add(every), every, nil
+}
+
+// AcqRunServed reports whether an acquisition status report says it served
+// the console's "Run now" request runID.
+func (s *Store) AcqRunServed(ctx context.Context, runID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM acquisition_reports WHERE json_valid(report) AND json_extract(report,'$.run_request')=?`, runID).Scan(&n)
+	return n > 0, err
 }
 
 // sweepAcquisition alerts on sources that have gone silent.

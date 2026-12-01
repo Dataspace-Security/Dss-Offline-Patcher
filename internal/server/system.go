@@ -148,5 +148,10 @@ func (s *Server) acquisition(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"sources": srcs, "history": hist, "stale_after_hours": int(s.store.AcqStale().Hours())})
+	run, err := s.runNowStatus(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"sources": srcs, "history": hist, "stale_after_hours": int(s.store.AcqStale().Hours()), "run_now": run})
 }

@@ -138,6 +138,8 @@ type autoConfig struct {
 	keepLastN int
 	// net: the network guards (netpolicy.go), set by setupNet.
 	net *netPolicy
+	// health: per-site limits, health and circuit breaker of this run.
+	health *acquire.HostHealth
 	// policyPins: PolicyPublicKeys, parsed by loadAutoConfig.
 	policyPins []ed25519.PublicKey
 }
@@ -284,6 +286,9 @@ type autoReport struct {
 	Sources         []acqstatus.SourceResult `json:"sources,omitempty"`
 	RunRequest      string                   `json:"run_request,omitempty"`
 	Defaults        *acqpolicy.Base          `json:"-"` // acquire.json as policy entries (status report only)
+
+	// SourceHealth: per-site requests, failures and pauses of this run.
+	SourceHealth []acquire.HostStat `json:"source_health,omitempty"`
 }
 
 // Hooks overridable in tests.
@@ -643,6 +648,26 @@ func runAutoRequests(ctx context.Context, cfgPath string, dry bool, requestsDir 
 		rep.Feeds = append(rep.Feeds, f)
 	}
 
+	// ---- the verified winget index, before any app is fetched ----
+	// Requested and policy apps then take their manifests from Microsoft's
+	// CDN, hash-checked through the Microsoft-signed index, instead of
+	// GitHub (rate-limited per IP address). The intelligence feed reuses it.
+	// Loaded whenever winget details may be needed (not only with an intel
+	// section): requests and policy apps use it too.
+	if !dry && (c.Intel == nil || !c.Intel.NoApps) {
+		indexURL := ""
+		if c.Intel != nil {
+			indexURL = c.Intel.WingetURL
+		}
+		ihc := c.sourceClient(c.guarded(acquire.DefaultHTTPClient()), acqpolicy.UpstreamWingetIndex)
+		if _, _, err := acquire.WingetApps(ctx, ihc, indexURL, filepath.Join(c.WorkDir, "intel-work")); errors.Is(err, acquire.ErrWingetIndexUnverified) {
+			rep.Warnings = append(rep.Warnings, "SECURITY: "+err.Error()+": winget apps are not downloaded this run (not even from GitHub). "+
+				"If it repeats, the connection to Microsoft may be intercepted: run pmctl doctor and contact support")
+		} else if err != nil {
+			rep.Warnings = append(rep.Warnings, "winget index not loaded ("+err.Error()+"): app details come from GitHub this run")
+		}
+	}
+
 	// ---- policy winget apps and vendor downloads ----
 	rr := &requestRun{ctx: ctx, c: c, hc: hc, downloads: downloads, spec: spec, st: st, dry: dry, rep: &rep,
 		fail: fail, added: added, outcomes: map[string]itemOutcome{}, pins: pins}
@@ -693,6 +718,9 @@ func runAutoRequests(ctx context.Context, cfgPath string, dry bool, requestsDir 
 		if !dry {
 			applyRetention(c, st, runDir, specFiles(spec), &rep)
 		}
+		// After the intelligence feed (the Library is the busiest user of
+		// the network), before the status report: its warnings carry it.
+		sourceHealth(c, &rep)
 		if !dry {
 			if serr := sendStatus(c, &rep); serr != nil {
 				rep.Warnings = append(rep.Warnings, "status report not sent: "+serr.Error())
@@ -1140,6 +1168,13 @@ func sendStatus(c *autoConfig, rep *autoReport) error {
 		PolicyVersion: rep.PolicyVersion, PolicySHA256: rep.PolicySHA256, PolicyEditedBy: rep.PolicyEditedBy, PolicyAppliedAt: rep.PolicyAppliedAt,
 		PolicyError: rep.PolicyError, PolicySignature: rep.PolicySignature, Sources: rep.Sources, Defaults: rep.Defaults, RunRequest: rep.RunRequest,
 		Capabilities: []string{acqstatus.CapInstallerHint}}
+	for _, h := range rep.SourceHealth {
+		site := acqstatus.Site{Host: h.Host, Requests: h.Requests, Failures: h.Failures, RateLimited: h.RateLimited, Paused: h.Paused, PauseReason: h.PauseReason}
+		if !h.RetryAt.IsZero() {
+			site.RetryAfter = h.RetryAt.UTC().Format(time.RFC3339)
+		}
+		r.Sites = append(r.Sites, site)
+	}
 	if r.Feeds == nil {
 		r.Feeds = []acqstatus.Feed{}
 	}

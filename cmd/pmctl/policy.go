@@ -763,7 +763,8 @@ func windowsResults(pr *policyRun, feeds []acqstatus.Feed) {
 
 // ---- per-run download limit ----
 
-var errDownloadLimit = errors.New("the auto-download policy's download limit for one run was reached; the rest follows on the next run")
+// Not retried: the limit stays reached for the rest of the run.
+var errDownloadLimit = acquire.NoRetry(errors.New("the auto-download policy's download limit for one run was reached; the rest follows on the next run"))
 
 type downloadBudget struct {
 	mu   sync.Mutex
