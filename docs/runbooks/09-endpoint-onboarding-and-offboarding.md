@@ -41,6 +41,33 @@ Default state directories: Windows `C:\ProgramData\offpatch`, Linux `/var/lib/of
 | Network | Endpoint → server `listen` port only. Endpoint → internet denied. |
 | Groups decided | Group names drive rings and maintenance windows (e.g. `pilot`, `broad`, `servers-prod`). Lower case; normalised by the server. |
 
+## Onboarding — Windows, with a double-click (no command line)
+
+For a PC user or desk-side technician who should not type commands (agent 0.10.6 and later on the
+server; HTTPS server set up by `install-ubuntu.sh`):
+
+1. Console **Endpoints → Create enrollment token** (set *max uses* to cover several PCs and a short
+   expiry). The page shows **Install with a double-click**.
+2. **Download DSS-Patcher-Agent-Setup.exe** and **Download the setup code file**, and put both in
+   the same folder on the PC (Downloads, a USB stick or a share). The exe is the server's own
+   `pmagent.exe` under another name: a bank-signed agent stays signed.
+3. On the PC, double-click `DSS-Patcher-Agent-Setup.exe` and choose **Yes** at the administrator
+   prompt (UAC). If SmartScreen says "Windows protected your PC": **More info → Run anyway** (an agent
+   signed with the bank's certificate avoids this; see the signing section below).
+4. The **DSS Patcher Agent Setup** window has the code filled in from the file (or paste the code
+   shown in the console). Click **Install**.
+
+The setup code is `DSS1-…`: the agent URL, the SHA-256 fingerprint of the server CA and the
+enrollment token. The setup trusts the server only if its certificate chain ends in that CA and is
+valid for the address, then reads `GET /api/agent-setup/bootstrap/setup.json` (enrollment token),
+downloads `pmagent.exe` and checks its SHA-256, installs it in `C:\Program Files\offpatch`, enrolls
+into `C:\ProgramData\offpatch` and installs/repairs and starts the `offpatch-agent` service: the same
+steps and safeguards as the one-line command (folders owned by someone else moved aside, a PC
+enrolled with another server or an old CA re-enrolled with the old identity kept and restored on
+failure, the service checked 15 s after it starts, with what Windows recorded when antivirus stops
+it). Scripted equivalent: `pmagent.exe setup -code DSS1-…` in an elevated prompt. The code holds a
+token: treat the code file like the token (it stops working when the token is used up or expires).
+
 ## Onboarding — single endpoint
 
 1. **Token** (console **Endpoints → Create enrollment token**, or API signed in as a `user`, cookie

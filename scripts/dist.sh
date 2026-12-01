@@ -63,3 +63,16 @@ for arch in amd64 arm64; do
 done
 ( cd dist && sha256sum offpatch-"$VERSION"-linux-*.tar.gz > "offpatch-$VERSION.SHA256SUMS" )
 echo "dist/offpatch-$VERSION.SHA256SUMS"
+# Release signature for the console's one-click upgrade (Settings > Server): servers only install
+# a release whose SHA256SUMS verifies with the release key pinned in internal/upgrade. The private
+# key never goes into the repository. Publish the .sig with the release (gh release upload).
+RELEASE_SIGN_KEY=${RELEASE_SIGN_KEY:-$HOME/.config/offpatch/release-signing.key}
+rm -f "dist/offpatch-$VERSION.SHA256SUMS.sig"
+if [ -f "$RELEASE_SIGN_KEY" ]; then
+  go run ./scripts/release-sign -key "$RELEASE_SIGN_KEY" "dist/offpatch-$VERSION.SHA256SUMS"
+elif [ "${ALLOW_UNSIGNED:-0}" = 1 ]; then
+  echo "WARNING: $RELEASE_SIGN_KEY not found: this release is unsigned and servers cannot install it from the console" >&2
+else
+  echo "release signing key $RELEASE_SIGN_KEY not found (set RELEASE_SIGN_KEY, or ALLOW_UNSIGNED=1 for a build the console must not install)" >&2
+  exit 1
+fi

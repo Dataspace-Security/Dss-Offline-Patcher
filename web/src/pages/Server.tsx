@@ -3,6 +3,7 @@ import { api } from "../api";
 import { paths } from "../paths";
 import { ErrorBanner, KV, Mono, PageHeader, Pill, Time } from "../components/ui";
 import { fmtBytes, useLoad } from "../util";
+import UpgradeCard from "../components/UpgradeCard";
 
 type Sys = {
   version: string; go_version: string; platform: string; started_at: string; uptime_seconds: number; listen: string;
@@ -53,6 +54,7 @@ export default function ServerPage() {
                 ["Open alerts", <Link to={paths.alerts}>{s.open_alerts}</Link>],
               ]} />
             </section>
+            <UpgradeCard />
             <section className="card">
               <h2>Security</h2>
               <KV rows={[

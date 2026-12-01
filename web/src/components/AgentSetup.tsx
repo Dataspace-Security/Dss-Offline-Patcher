@@ -80,6 +80,19 @@ export function windowsOneLiner(agentURL: string, token: string, caSha256: strin
 }
 
 /**
+ * Setup code for the double-click Windows setup (pmagent.exe started with no
+ * arguments): agent URL, CA fingerprint and enrollment token, as
+ * internal/agent/setupcode.go decodes it.
+ */
+export function setupCode(agentURL: string, caSha256: string, token: string): string {
+  const raw = `${agentURL}\n${caSha256.toUpperCase()}\n${token}`;
+  return "DSS1-" + btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+const SETUP_EXE_NAME = "DSS-Patcher-Agent-Setup.exe";
+const SETUP_CODE_FILE = "DSS-Patcher-setup-code.txt";
+
+/**
  * cmd.exe equivalent of windowsOneLiner, for endpoints where PowerShell itself is blocked by
  * policy (AppLocker/SRP, not just a cautious admin). PowerShell's trick of pinning the whole
  * process before `irm`/`iex` runs doesn't carry over: curl.exe is a new process per call, so the
@@ -269,6 +282,17 @@ sc query offpatch-agent`,
   const downloadKeys = () => {
     keys.forEach((k, i) => saveBlob(new Blob([k.public_key], { type: "application/x-pem-file" }), keyFile(i)));
   };
+  const downloadSetup = async () => {
+    setDlError(null);
+    try {
+      saveBlob(await api.blob("/api/agent-setup/files/pmagent.exe"), SETUP_EXE_NAME);
+    } catch (e) {
+      setDlError(errMsg(e));
+    }
+  };
+  const downloadCodeFile = (code: string) => {
+    saveBlob(new Blob([`DSS Patcher setup code (keep it with ${SETUP_EXE_NAME}; it enrolls computers until the token expires):\r\n${code}\r\n`], { type: "text/plain" }), SETUP_CODE_FILE);
+  };
   const downloadAgent = async () => {
     setDlError(null);
     try {
@@ -338,9 +362,36 @@ sc query offpatch-agent`,
         </div>
       )}
 
+      {platform === "windows" && canOneLiner && token && (
+        <div className="setup-quick">
+          <h3>Install with a double-click (no command line)</h3>
+          <ol className="steps">
+            <li>
+              <div className="step-row">
+                <button className="btn btn-primary" onClick={() => void downloadSetup()} disabled={!agentExe}>Download {SETUP_EXE_NAME}</button>
+                <button className="btn" onClick={() => downloadCodeFile(setupCode(url, data?.ca_sha256 ?? "", tok))}>Download the setup code file</button>
+              </div>
+              <span className="hint">Put both files in the same folder on the PC (the browser's Downloads folder, a USB stick or a share): the setup then fills the code in by itself.</span>
+            </li>
+            <li>
+              On the PC, double-click <Mono>{SETUP_EXE_NAME}</Mono> and choose <b>Yes</b> when Windows asks for administrator approval.
+              If Windows shows "Windows protected your PC", choose <b>More info → Run anyway</b> (a bank-signed agent avoids this: runbook 09).
+            </li>
+            <li>
+              Click <b>Install</b>. Without the code file, paste this setup code first:
+              <CodeBlock lang="Setup code" code={setupCode(url, data?.ca_sha256 ?? "", tok)} />
+            </li>
+          </ol>
+          <div className="hint">
+            The setup checks the server against the certificate fingerprint in the code, downloads <Mono>pmagent.exe</Mono> from this server
+            and verifies it, enrolls the PC and starts the <Mono>offpatch-agent</Mono> service, as the commands below do. The code contains this
+            enrollment token: it works for as many PCs as the token allows, until it expires.
+          </div>
+        </div>
+      )}
       {platform === "windows" && canOneLiner && (
         <div className="setup-quick">
-          <h3>One-command install</h3>
+          <h3>{token ? "Or: one-command install" : "One-command install"}</h3>
           <div className="hint">
             On the endpoint, open <b>Command Prompt as Administrator</b> (or <b>PowerShell as Administrator</b>) and paste this line. It
             downloads and verifies <Mono>pmagent.exe</Mono>, enrolls the

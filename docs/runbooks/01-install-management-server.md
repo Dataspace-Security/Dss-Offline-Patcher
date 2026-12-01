@@ -209,6 +209,23 @@ super admin with the default password. An upgrade from a release with static adm
 `/etc/offpatch/admin-token.txt` and `admin-token.sha256`; it creates `mfa.key` if missing. Port,
 TLS mode and audit directory come from the existing `pmserver.json`; a conflicting flag is refused.
 
+Or from the console (super admin): **Settings → Server → Software upgrade → Check for updates →
+Upgrade to X**. The root helper (`offpatch-upgrade.path` / `offpatch-upgrade.service`, set up by the
+installer) downloads the release from GitHub, verifies `offpatch-<version>.SHA256SUMS.sig` with the
+release key pinned in pmserver and the tarball's SHA-256, and re-runs `install-ubuntu.sh` from it
+with the remembered options. Before installing, the new release's pmserver runs `pmserver preflight`:
+settings, certificates, disk space, and every migration on a copy of the database with integrity,
+foreign-key, audit-chain and console-read checks; a failure stops the upgrade with nothing changed.
+After installing it checks the version, that the offpatch services that were running run again, and
+the migrated database; a failure there leaves the new version installed and the card shows
+*installed, needs attention* (see runbook 06). Run the checks by hand:
+`sudo pmserver preflight -config /etc/offpatch/pmserver.json -work /tmp/pf` (exit 2 = a check failed).
+Log: `/var/lib/offpatch-upgrade/upgrade.log` (also shown in the card);
+helper status: `sudo systemctl status offpatch-upgrade.service`. Proxy: `HTTPS_PROXY=…` in
+`/etc/offpatch/upgrade.env`. A bank-signed `pmagent.exe` (`--agent-exe`) must be signed again for
+each release: after a console upgrade the PCs are offered the unsigned agent until you re-run with
+`--agent-exe` (the log says so).
+
 Then continue with steps 6 (SSO), 9 (audit storage), 10 (metrics) and 11 (network) below, using the
 method A paths, and with the verification section.
 

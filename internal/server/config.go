@@ -43,8 +43,11 @@ const (
 )
 
 type Config struct {
-	Listen            string       `json:"listen"`
-	DataDir           string       `json:"data_dir"`
+	Listen  string `json:"listen"`
+	DataDir string `json:"data_dir"`
+	// UpgradeStateDir: where the root upgrade helper writes its status and
+	// log (default /var/lib/offpatch-upgrade; see internal/upgrade).
+	UpgradeStateDir   string       `json:"upgrade_state_dir,omitempty"`
 	TLSCert           string       `json:"tls_cert"`
 	TLSKey            string       `json:"tls_key"`
 	PKIDir            string       `json:"pki_dir"`

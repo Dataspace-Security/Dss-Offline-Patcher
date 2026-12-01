@@ -458,6 +458,9 @@ func (s *Server) Handler() http.Handler {
 	admin(viewer, "GET /api/alerts", s.listAlerts)
 	admin(user, "POST /api/alerts/{id}/ack", s.ackAlert)
 	// Alert notifications (e-mail, SMS, webhook inside the zone): super admin.
+	// One-click server upgrade (internal/upgrade): super admin only.
+	admin(store.RoleSuperAdmin, "GET /api/system/upgrade", s.getUpgrade)
+	admin(store.RoleSuperAdmin, "POST /api/system/upgrade/{action}", s.postUpgrade) // check | apply
 	admin(store.RoleSuperAdmin, "GET /api/notifications/settings", s.getNotifySettings)
 	admin(store.RoleSuperAdmin, "PUT /api/notifications/settings", s.putNotifySettings)
 	admin(store.RoleSuperAdmin, "POST /api/notifications/test", s.testNotification)
@@ -532,6 +535,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/agent-setup/bootstrap/windows.ps1", s.bootstrapWindows)
 	mux.HandleFunc("GET /api/agent-setup/bootstrap/windows.cmd", s.bootstrapWindowsCmd)
 	mux.HandleFunc("GET /api/agent-setup/bootstrap/files/{name}", s.bootstrapFile)
+	mux.HandleFunc("GET /api/agent-setup/bootstrap/setup.json", s.bootstrapSetup)
 	mux.HandleFunc("POST /api/agent/enroll", s.agentEnroll)
 	mux.Handle("POST /api/agent/checkin", s.requireAgent(s.agentCheckin))
 	mux.Handle("GET /api/agent/manifest/{id}", s.requireAgent(s.agentManifest))

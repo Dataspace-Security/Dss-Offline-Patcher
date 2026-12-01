@@ -206,6 +206,35 @@ func crlf(b []byte) []byte {
 	return bytes.ReplaceAll(bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")), []byte("\n"), []byte("\r\n"))
 }
 
+// setupConfig is GET /api/agent-setup/bootstrap/setup.json: what the
+// double-click Windows setup (pmagent.exe with no arguments, "pmagent setup")
+// needs, as data instead of a script. The setup reaches it over TLS pinned to
+// the CA fingerprint in its setup code and checks that ca has that
+// fingerprint too.
+type setupConfig struct {
+	ServerURL string   `json:"server_url"`
+	ExeSHA256 string   `json:"exe_sha256"`
+	Keys      []string `json:"keys"`
+	Root      string   `json:"root,omitempty"`
+	CA        string   `json:"ca,omitempty"`
+}
+
+func (s *Server) bootstrapSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.bootstrapAllowed(w, r) {
+		return
+	}
+	url, exeSHA, keys, rootPEM, ok := s.windowsBootstrapData(w, r)
+	if !ok {
+		return
+	}
+	c := setupConfig{ServerURL: url, ExeSHA256: exeSHA, Keys: make([]string, 0, len(keys)), Root: strings.TrimSpace(rootPEM), CA: strings.TrimSpace(caPEM(s))}
+	for _, k := range keys {
+		c.Keys = append(c.Keys, strings.TrimSpace(k.PublicKey))
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, c)
+}
+
 func (s *Server) bootstrapFile(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("name") != bootstrapExe {
 		writeErr(w, http.StatusNotFound, "only pmagent.exe is offered here")

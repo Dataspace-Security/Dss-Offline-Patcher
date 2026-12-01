@@ -23,6 +23,8 @@ const usage = `pmagent — offpatch endpoint agent
   pmagent enroll -server <url> -token <enrollment token> -pubkey <bundle.pub>[,more.pub] [-ca ca.pem] [-root-pubkey root.pub]
                  [-state-dir dir] [-force] [-platform windows|linux|macos|sim] [-hostname h -build n -sim-fail KB1,KB2 -sim-reboot]
   pmagent run    [-state-dir dir] [-once]
+  pmagent setup  [-gui] [-code DSS1-…]   (Windows: install, enroll and start the service from a console setup code;
+                 started with no arguments, pmagent.exe opens the setup window)
   pmagent secure-state-dir [-state-dir dir]   (check ownership and lock down the state directory; used by the MSI)
   pmagent service install|uninstall [-state-dir dir]     (Windows service, systemd unit or launchd daemon)
   pmagent portable-remove "<key>"   (Windows: remove a portable app the agent installed; its Apps & features uninstall)
@@ -47,6 +49,10 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 {
+		if runtime.GOOS == "windows" {
+			// Started with no arguments: a double-click. Open the setup window.
+			os.Exit(setupMain([]string{"-gui"}))
+		}
 		fmt.Print(usage)
 		os.Exit(2)
 	}
@@ -60,6 +66,8 @@ func main() {
 		err = serviceCmd(os.Args[2:])
 	case "restart-service":
 		err = restartServiceCmd(os.Args[2:])
+	case "setup":
+		os.Exit(setupMain(os.Args[2:]))
 	case "same-ca":
 		os.Exit(sameCA(os.Args[2:]))
 	case "secure-state-dir":

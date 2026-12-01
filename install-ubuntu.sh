@@ -141,6 +141,7 @@ AGENT_EXE_IN="" SIGNED_AGENT=0 WANT_SIGNED=0       # --agent-exe: bank-signed pm
 PREFIX=/opt/offpatch                 # binaries
 ETC=/etc/offpatch                    # config, PKI, keys
 SRV_DATA=/var/lib/offpatch-server    # server data (db, inbox, repository)
+UPGRADE_STATE=/var/lib/offpatch-upgrade  # one-click upgrade helper: status, log (root:offpatch)
 ACQ_DATA=/var/lib/offpatch-acq       # acquisition work dir
 AGENT_STATE=/var/lib/offpatch        # local agent identity
 SVC_USER=offpatch                    # runs pmserver
@@ -981,6 +982,9 @@ if [ $STATUS = 1 ]; then
   echo "pmserver:          $(svc_state offpatch-server 'offpatch/bin/pmserver')"
   echo "agent:             $(svc_state offpatch-agent 'offpatch/bin/pmagent run')"
   echo "acquisition timer: $( [ $HAVE_SYSTEMD = 1 ] && systemctl is-active offpatch-acquire.timer 2>/dev/null || echo 'cron/manual')"
+  if [ $HAVE_SYSTEMD = 1 ] && [ -f /etc/systemd/system/offpatch-upgrade.path ]; then
+    echo "console upgrade:   $(systemctl is-active offpatch-upgrade.path 2>/dev/null || true) (offpatch-upgrade.path; log $UPGRADE_STATE/upgrade.log)"
+  fi
   if [ $HAVE_SYSTEMD = 1 ] && [ -f /etc/systemd/system/offpatch-acquire-requests.path ]; then
     echo "request watcher:   $(systemctl is-active offpatch-acquire-requests.path 2>/dev/null || true) (offpatch-acquire-requests.path)"
   fi
@@ -1073,7 +1077,8 @@ if [ $UNINSTALL = 1 ]; then
     systemctl stop offpatch-acquire.service offpatch-acquire-requests.service offpatch-backup.service 2>/dev/null || true
     [ -x $PREFIX/bin/pmagent ] && $PREFIX/bin/pmagent service uninstall 2>/dev/null || true
     systemctl disable --now offpatch-egress.service 2>/dev/null || true
-    for u in offpatch-server.service offpatch-acquire.service offpatch-acquire.timer offpatch-acquire-requests.path offpatch-acquire-requests.service offpatch-backup.service offpatch-backup.timer offpatch-backup-failed.service offpatch-egress.service; do
+    systemctl disable --now offpatch-upgrade.path 2>/dev/null || true
+    for u in offpatch-upgrade.path offpatch-upgrade.service offpatch-server.service offpatch-acquire.service offpatch-acquire.timer offpatch-acquire-requests.path offpatch-acquire-requests.service offpatch-backup.service offpatch-backup.timer offpatch-backup-failed.service offpatch-egress.service; do
       rm -f "/etc/systemd/system/$u"
     done
     systemctl daemon-reload
@@ -1114,7 +1119,7 @@ if [ $UNINSTALL = 1 ]; then
     fi
   fi
   if [ $PURGE = 1 ]; then
-    rm -rf "$ETC" "$SRV_DATA" "$ACQ_DATA" "$AGENT_STATE"
+    rm -rf "$ETC" "$SRV_DATA" "$ACQ_DATA" "$AGENT_STATE" "$UPGRADE_STATE"
     for u in "$SVC_USER" "$ACQ_USER"; do userdel "$u" 2>/dev/null || true; done
     groupdel "$XFER_GROUP" 2>/dev/null || true
     ok "removed binaries, services, configuration, keys and all data"
@@ -1836,12 +1841,69 @@ if [ "$ROLE" != agent ]; then
 fi
 
 # ---------------------------------------------------------------- server
+# One-click upgrade (console > Settings > Server, super admin): pmserver (no root, no internet)
+# writes $UPGRADE_STATE/request/request.json; this path unit starts the root helper
+# (pmserver upgrade-helper), which checks GitHub for a release, verifies its Ed25519 signature
+# against the release key pinned in pmserver and the SHA-256 of the tarball, then re-runs this
+# installer from it (same role and settings; backup first; previous binaries put back on failure).
+# The request can only say "check" or "apply <version>". A proxy goes in $ETC/upgrade.env
+# (HTTPS_PROXY=http://proxy:3128).
+setup_upgrade_helper() {
+  if [ $HAVE_SYSTEMD = 0 ]; then
+    warn "no systemd: upgrading from the console is not available (upgrade by re-running this installer)"
+    return 0
+  fi
+  install -d -m 2750 -o root -g "$SVC_USER" "$UPGRADE_STATE"
+  # The request folder belongs to the server account but sits in the root-owned state folder, so
+  # that account can never swap it for a link (root follows nothing there). Created before the
+  # server starts: its unit's ReadWritePaths only covers paths that exist at start.
+  no_symlink "$UPGRADE_STATE/request" "$UPGRADE_STATE"
+  install -d -m 0750 -o "$SVC_USER" -g "$SVC_USER" "$UPGRADE_STATE/request"
+  cat > /etc/systemd/system/offpatch-upgrade.path <<EOF
+[Unit]
+Description=Watch for upgrade requests from the offpatch console
+
+[Path]
+PathChanged=$UPGRADE_STATE/request/request.json
+Unit=offpatch-upgrade.service
+TriggerLimitIntervalSec=10min
+TriggerLimitBurst=40
+
+[Install]
+WantedBy=paths.target
+EOF
+  cat > /etc/systemd/system/offpatch-upgrade.service <<EOF
+[Unit]
+Description=offpatch upgrade requested in the console (verified release, then install-ubuntu.sh)
+
+[Service]
+Type=oneshot
+ExecStart=$PREFIX/bin/pmserver upgrade-helper -request $UPGRADE_STATE/request/request.json -state $UPGRADE_STATE -config $ETC/pmserver.json -as-user $SVC_USER
+EnvironmentFile=-$ETC/upgrade.env
+# The helper stops itself after 120 min; on the time limit only it gets SIGTERM, so the installer
+# it runs can still put the previous binaries back.
+TimeoutStartSec=150min
+KillMode=mixed
+UMask=0027
+EOF
+  printf '{"installed_by":"install-ubuntu.sh","version":"%s"}\n' "$VERSION" > "$UPGRADE_STATE/helper.json"
+  chgrp "$SVC_USER" "$UPGRADE_STATE/helper.json"; chmod 0640 "$UPGRADE_STATE/helper.json"
+  systemctl daemon-reload
+  systemctl enable offpatch-upgrade.path >/dev/null 2>&1 || true
+  if systemctl restart offpatch-upgrade.path 2>/dev/null; then
+    ok "upgrades from the console: Settings > Server > Software upgrade (super admin; signed releases only)"
+  else
+    warn "offpatch-upgrade.path did not start: upgrading from the console is not available (re-running this installer still upgrades)"
+  fi
+}
+
 write_server_unit() {
   local caps rw="$SRV_DATA -$ETC/pki"
   if [ "$PORT" -lt 1024 ]; then caps=$'CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE'
   else caps='CapabilityBoundingSet='; fi
   case "$AUDIT_DIR" in ""|"$SRV_DATA"/*) ;; *) rw="$rw -$AUDIT_DIR" ;; esac
   if [ "$ROLE" = all ]; then rw="$rw -$ACQ_REQ_DIR"; fi
+  rw="$rw -$UPGRADE_STATE/request"   # console upgrade requests (setup_upgrade_helper)
   cat > /etc/systemd/system/offpatch-server.service <<EOF
 [Unit]
 Description=offpatch management server
@@ -2398,6 +2460,7 @@ PY
     if setup_public_tls "$URL_AGENT"; then PUBLIC_OK=1
     else warn "continuing without the public certificate; once fixed, re-run with the same --public-* options"; fi
   fi
+  setup_upgrade_helper   # before the server starts: its unit must see the request folder
   start_server
   UPGRADE_STAGE=started   # the new pmserver may have migrated the database: no automatic rollback from here
   rm -f "$ETC/pmserver.json.pre-upgrade"

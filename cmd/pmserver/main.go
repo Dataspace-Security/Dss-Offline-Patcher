@@ -96,6 +96,24 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "version":
+			fmt.Println(server.Version)
+			return
+		case "preflight":
+			if err := preflightCmd(os.Args[2:], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				if errors.Is(err, errPreflightFailed) {
+					os.Exit(2)
+				}
+				os.Exit(1)
+			}
+			return
+		case "upgrade-helper":
+			if err := upgradeHelperCmd(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+			return
 		case "backup-keygen":
 			if err := backupKeygenCmd(os.Args[2:], os.Stdout); err != nil {
 				fmt.Fprintln(os.Stderr, "error:", err)
@@ -179,6 +197,7 @@ func run(cfgPath string, log *slog.Logger) error {
 	background(func() { h.FreeStorage(ctx, "system:startup") })
 	background(func() { in.Run(ctx) })
 	background(func() { h.RunAlerts(ctx, cfg.AlertSweepEvery.Duration) })
+	background(func() { h.UpgradeAuditLoop(ctx) })
 	if cfg.AuditExportDir != "" {
 		key, err := auditexport.LoadOrCreateKey(filepath.Join(cfg.DataDir, "audit-signing.key"))
 		if err != nil {
