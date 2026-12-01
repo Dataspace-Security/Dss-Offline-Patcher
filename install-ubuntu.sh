@@ -59,6 +59,18 @@
 #   --with-agent                      role all: also enroll this machine as a managed endpoint
 #   --go-version 1.27.2               Go toolchain to install when building from source
 #
+# Clock (any role). Two-step sign-in codes, bundle expiry, certificates and audit times all depend
+# on the clock; an isolated server usually has no internet time, so give it the bank's own source:
+#   --ntp-server HOST[,HOST]          the bank's NTP server(s) (IP or name). Configures
+#                                     systemd-timesyncd (or chrony when it runs) to use only these,
+#                                     turns time sync on and waits for it (remembered; --no-ntp-server
+#                                     removes it). Allow UDP 123 from this machine to them
+#   --timezone ZONE                   set the time zone, e.g. Asia/Kolkata (timedatectl set-timezone).
+#                                     Codes are computed in UTC: a clock showing local time with the
+#                                     zone left at UTC is hours off
+#   --set-time "YYYY-MM-DD HH:MM[:SS]"  set the clock once, in the (new) time zone, when there is no
+#                                     NTP server. It drifts again: prefer --ntp-server
+#
 # Public certificate for the console (optional; role all/server with TLS). Without these options
 # browsers get the internal CA's certificate (distribute ca.pem, e.g. by Group Policy). Agents
 # always keep the internal CA + mTLS on the agent URL. Alone on an existing install they only add
@@ -110,6 +122,7 @@ DOMAIN_IN="" SERVER_IP_IN="" SERVER_NAME=""
 PUBLIC_DOMAIN_IN="" PUBLIC_CERT_IN="" PUBLIC_KEY_IN="" ACME_CHALLENGE="" CF_CREDS="" ACME_EMAIL="" AGENT_URL_IN=""
 OTHER_ARGS=0                         # 1 = an option other than the public-certificate ones was given
 CONSOLE_PROXY_PORT_IN="" NO_CONSOLE_PROXY=0   # --console-proxy-port / --no-console-proxy
+NTP_SERVERS_IN="" NO_NTP_SERVER=0 TIMEZONE_IN="" SET_TIME_IN=""   # clock options
 
 PREFIX=/opt/offpatch                 # binaries
 ETC=/etc/offpatch                    # config, PKI, keys
@@ -170,7 +183,7 @@ usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; ex
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --role|--port|--hosts|--go-version|--server|--token|--ca|--pubkey|--root-pubkey|--audit-dir|--allow-from|--backup-dir|--backup-keep|--admin-email|--export-root-key|--public-domain|--public-cert|--public-key|--acme-challenge|--cloudflare-credentials|--acme-email|--agent-url|--domain|--server-ip|--console-proxy-port)
+    --role|--port|--hosts|--go-version|--server|--token|--ca|--pubkey|--root-pubkey|--audit-dir|--allow-from|--backup-dir|--backup-keep|--admin-email|--export-root-key|--public-domain|--public-cert|--public-key|--acme-challenge|--cloudflare-credentials|--acme-email|--agent-url|--domain|--server-ip|--console-proxy-port|--ntp-server|--timezone|--set-time)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
@@ -216,6 +229,10 @@ while [ $# -gt 0 ]; do
     --server-ip) SERVER_IP_IN="$2"; shift ;;
     --console-proxy-port) CONSOLE_PROXY_PORT_IN="$2"; shift ;;
     --no-console-proxy) NO_CONSOLE_PROXY=1 ;;
+    --ntp-server) NTP_SERVERS_IN="$2"; shift ;;
+    --no-ntp-server) NO_NTP_SERVER=1 ;;
+    --timezone) TIMEZONE_IN="$2"; shift ;;
+    --set-time) SET_TIME_IN="$2"; shift ;;
     -h|--help) usage 0 ;;
     *) echo "unknown option: $1"; usage 1 ;;
   esac
@@ -298,6 +315,19 @@ if [ -n "$CONSOLE_PROXY_PORT_IN" ]; then
   [ "$ROLE" = all ] || [ "$ROLE" = server ] || die "--console-proxy-port is for --role all or server (the console)"
 fi
 if [ $NO_CONSOLE_PROXY = 1 ]; then CONSOLE_PROXY_PORT=""; else CONSOLE_PROXY_PORT=${CONSOLE_PROXY_PORT_IN:-$(state_get CONSOLE_PROXY_PORT)}; fi
+# Clock options (values end up in timesyncd/chrony files: host names and addresses only).
+[ -z "$NTP_SERVERS_IN" ] || [ $NO_NTP_SERVER = 0 ] || die "--ntp-server and --no-ntp-server exclude each other"
+if [ -n "$NTP_SERVERS_IN" ]; then
+  for h in ${NTP_SERVERS_IN//,/ }; do
+    [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9.:-]{0,252})$ ]] || die "--ntp-server: '$h' is not a host name or IP address"
+  done
+fi
+[ -z "$TIMEZONE_IN" ] || [[ "$TIMEZONE_IN" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$ ]] || die "--timezone must be a zone name such as Asia/Kolkata or UTC (got: $TIMEZONE_IN)"
+if [ -n "$SET_TIME_IN" ]; then
+  [[ "$SET_TIME_IN" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}(:[0-9]{2})?$ ]] || die "--set-time must be \"YYYY-MM-DD HH:MM\" or \"YYYY-MM-DD HH:MM:SS\" (got: $SET_TIME_IN)"
+  [ -z "$NTP_SERVERS_IN" ] || die "--set-time and --ntp-server exclude each other: with an NTP server the clock is set from it"
+fi
+if [ $NO_NTP_SERVER = 1 ]; then NTP_SERVERS=""; else NTP_SERVERS=${NTP_SERVERS_IN:-$(state_get NTP_SERVERS)}; fi
 # ufw sources given on an earlier run stay in force unless new --allow-from values are given.
 if [ ${#ALLOW_FROM[@]} -eq 0 ]; then read -r -a ALLOW_FROM <<< "$(state_get ALLOW_FROM)"; fi
 for c in ${ALLOW_FROM[@]+"${ALLOW_FROM[@]}"}; do
@@ -921,6 +951,9 @@ svc_state() { if [ $HAVE_SYSTEMD = 1 ]; then systemctl is-active "$1" 2>/dev/nul
 
 if [ $STATUS = 1 ]; then
   echo "installed role:    $(state_get ROLE || true)"
+  if command -v timedatectl >/dev/null; then
+    echo "clock:             $(date -u '+%Y-%m-%d %H:%M:%S UTC') ($(timedatectl show -p Timezone --value 2>/dev/null || echo '?')), NTP synchronized: $(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo '?')${NTP_SERVERS:+, NTP server(s): $NTP_SERVERS}"
+  fi
   [ -z "$(cfg_get server_name)" ] || echo "console name:      $(cfg_get server_name) (browsers only)"
   st_agent=$(cfg_get agent_url)
   [ -n "$st_agent" ] || [ -z "$(cfg_get agent_ip)" ] || st_agent="https://$(cfg_get agent_ip):$(cfg_get listen | sed 's/.*://')"
@@ -1112,6 +1145,83 @@ if [ $PUBLIC_WANTED = 1 ] && [ $OTHER_ARGS = 0 ] && [ -f "$ETC/pmserver.json" ];
 fi
 
 # ---------------------------------------------------------------- checks
+# ---------------------------------------------------------------- clock
+# Two-step sign-in codes are accepted only within ±30 s of this machine's clock, and bundle expiry,
+# certificates and audit times depend on it too. Fixed here (as root; pmserver itself cannot set the
+# clock): time zone, a one-off time, and the bank's NTP server, then a check that warns loudly.
+NTP_DROPIN=/etc/systemd/timesyncd.conf.d/offpatch.conf
+CHRONY_SOURCES=/etc/chrony/sources.d/offpatch.sources
+ntp_synced() { [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)" = yes ]; }
+chrony_active() { [ $HAVE_SYSTEMD = 1 ] && systemctl is-active --quiet chrony 2>/dev/null; }
+configure_ntp() { # NTP_SERVERS (space or comma separated); empty = remove ours
+  local hosts=${NTP_SERVERS//,/ } h
+  if chrony_active; then
+    if [ -z "$hosts" ]; then
+      [ ! -f "$CHRONY_SOURCES" ] || { rm -f "$CHRONY_SOURCES"; chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony; ok "NTP: removed the offpatch chrony sources"; }
+      return 0
+    fi
+    grep -qs '^sourcedir /etc/chrony/sources.d' /etc/chrony/chrony.conf || {
+      warn "NTP: chrony runs but /etc/chrony/chrony.conf has no 'sourcedir /etc/chrony/sources.d': add 'server <host> iburst' for $hosts there yourself"
+      return 0; }
+    mkdir -p "$(dirname "$CHRONY_SOURCES")"
+    { echo "# Written by install-ubuntu.sh (--ntp-server)"; for h in $hosts; do echo "server $h iburst"; done; } > "$CHRONY_SOURCES"
+    chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony
+    ok "NTP: chrony uses $hosts ($CHRONY_SOURCES)"
+    return 0
+  fi
+  if [ -z "$hosts" ]; then
+    [ ! -f "$NTP_DROPIN" ] || { rm -f "$NTP_DROPIN"; systemctl restart systemd-timesyncd 2>/dev/null || true; ok "NTP: removed $NTP_DROPIN"; }
+    return 0
+  fi
+  if [ $HAVE_SYSTEMD = 0 ] || ! systemctl cat systemd-timesyncd >/dev/null 2>&1; then
+    warn "NTP: neither systemd-timesyncd nor chrony is installed (offline: apt install systemd-timesyncd from your mirror); $hosts not configured"
+    return 0
+  fi
+  mkdir -p "$(dirname "$NTP_DROPIN")"
+  # FallbackNTP empty: never fall back to Ubuntu's public servers from an isolated zone.
+  printf '# Written by install-ubuntu.sh (--ntp-server)\n[Time]\nNTP=%s\nFallbackNTP=\n' "$hosts" > "$NTP_DROPIN"
+  timedatectl set-ntp true 2>/dev/null || true
+  systemctl restart systemd-timesyncd
+  ok "NTP: systemd-timesyncd uses $hosts ($NTP_DROPIN)"
+}
+setup_clock() {
+  command -v timedatectl >/dev/null || { warn "timedatectl not found: cannot check the clock"; return 0; }
+  if [ -n "$TIMEZONE_IN" ]; then
+    timedatectl list-timezones 2>/dev/null | grep -qx "$TIMEZONE_IN" || die "--timezone: unknown zone $TIMEZONE_IN (timedatectl list-timezones)"
+    timedatectl set-timezone "$TIMEZONE_IN"
+    ok "time zone set to $TIMEZONE_IN"
+  fi
+  if [ -n "$SET_TIME_IN" ]; then
+    timedatectl set-ntp false 2>/dev/null || true
+    timedatectl set-time "$SET_TIME_IN" || die "--set-time: timedatectl refused \"$SET_TIME_IN\""
+    ok "clock set to $SET_TIME_IN ($(date +%Z)); it drifts without an NTP source"
+  fi
+  if [ -n "$NTP_SERVERS" ] || [ $NO_NTP_SERVER = 1 ]; then configure_ntp; fi
+  if [ -n "$NTP_SERVERS" ] && ! ntp_synced; then
+    local i
+    for i in $(seq 1 30); do ntp_synced && break; sleep 1; done
+  fi
+  local zone; zone=$(timedatectl show -p Timezone --value 2>/dev/null || echo unknown)
+  if ntp_synced; then
+    ok "clock synchronized (NTP): $(date -u '+%Y-%m-%d %H:%M UTC') = $(date '+%H:%M') $zone"
+  else
+    warn "clock NOT synchronized. Server time: $(date -u '+%Y-%m-%d %H:%M:%S UTC') = $(date '+%Y-%m-%d %H:%M') in time zone $zone."
+    warn "Compare it with a clock you trust. If it is off, two-step sign-in codes are refused and bundles may be rejected:"
+    if [ -n "$NTP_SERVERS" ]; then
+      warn "  NTP server(s) $NTP_SERVERS configured but not reached in 30 s: allow UDP 123 to them (timedatectl timesync-status)"
+    else
+      warn "  sudo $0 --ntp-server <bank NTP server IP>    (or once: --timezone <Area/City> --set-time \"YYYY-MM-DD HH:MM\")"
+    fi
+  fi
+  # A clock behind the time this release was built is certainly wrong.
+  local built; built=$(stat -c %Y "$SRC/VERSION" 2>/dev/null || echo 0)
+  if [ "$built" -gt 0 ] && [ "$(date +%s)" -lt $((built - 86400)) ]; then
+    banner "This machine's clock ($(date -u '+%Y-%m-%d %H:%M UTC')) is EARLIER than this release was built" \
+           "($(date -u -d "@$built" '+%Y-%m-%d %H:%M UTC')): the clock is wrong. Sign-in codes, certificates" \
+           "and bundles will fail. Fix it: --ntp-server <IP>, or --timezone <Area/City> --set-time \"YYYY-MM-DD HH:MM\""
+  fi
+}
+
 step "Checking the system"
 . /etc/os-release 2>/dev/null || true
 [ "${ID:-}" = "ubuntu" ] || warn "this script targets Ubuntu; detected ${PRETTY_NAME:-unknown} — continuing"
@@ -1130,13 +1240,7 @@ else
   [ -f "$SRC/go.mod" ] && [ -d "$SRC/cmd/pmserver" ] || die "run this from the offpatch repository root or an unpacked release tarball"
 fi
 ok "${PRETTY_NAME:-Linux} ($GOARCH), systemd: $([ $HAVE_SYSTEMD = 1 ] && echo yes || echo 'no — processes will be started directly'), install from: $MODE"
-if command -v timedatectl >/dev/null; then
-  ntp=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)
-  if [ "$ntp" = yes ]; then ok "clock synchronized (NTP)"; else
-    warn "clock NOT synchronized (NTPSynchronized=${ntp:-unknown}). Bundles dated >10 min in the future are rejected,"
-    warn "and TLS, approvals and audit timestamps depend on it: configure an internal NTP source (chrony / timedatectl set-ntp true)"
-  fi
-fi
+setup_clock
 
 PREV_ROLE=$(state_get ROLE)
 [ -z "$PREV_ROLE" ] || [ "$PREV_ROLE" = "$ROLE" ] || warn "this machine was installed with --role $PREV_ROLE; now --role $ROLE"
@@ -2570,6 +2674,7 @@ MDNS_UFW=$MDNS_UFW_NOW
 PUBLIC_MODE=$( [ $PUBLIC_OK = 1 ] && echo "$PUBLIC_MODE" || state_get PUBLIC_MODE )
 PUBLIC_NAMES=$( [ $PUBLIC_OK = 1 ] && echo "$PUBLIC_NAMES" || state_get PUBLIC_NAMES )
 CONSOLE_PROXY_PORT=$( [ $IS_SERVER = 1 ] && echo "$CONSOLE_PROXY_PORT" || state_get CONSOLE_PROXY_PORT )
+NTP_SERVERS=$NTP_SERVERS
 EOF
 chmod 0644 "$STATE_FILE"
 

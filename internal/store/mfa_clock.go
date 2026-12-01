@@ -46,7 +46,7 @@ func (s *Store) clockOffset(ctx context.Context, secret []byte, code string) *Cl
 	}
 	s.RaiseAlert(ctx, "warning", "clock_offset", "server", "clock", fmt.Sprintf(
 		"A two-step sign-in code was refused that matches a time %s away: the server's clock is probably %s the user's authenticator (server time %s). "+
-			"Check the server's clock and time zone (timedatectl) and give it an internal NTP source.",
+			"Check with timedatectl, then re-run the installer with --ntp-server <bank NTP IP> (or --timezone <Area/City> --set-time \"YYYY-MM-DD HH:MM\").",
 		fmtOffset(off), dir, now.UTC().Format("2006-01-02 15:04 UTC")))
 	return e
 }
