@@ -291,3 +291,67 @@ func (s *Store) retireEndpointTx(ctx context.Context, tx *sql.Tx, actor, id, rea
 	}()
 	return out, err
 }
+
+// MetaCAInUse is the meta key holding the fingerprint of the internal CA an
+// endpoint last connected with (mTLS): a CA in use is never replaced.
+const MetaCAInUse = "ca_in_use_fingerprint"
+
+// EndpointCertsIssuedSince counts active endpoints whose current client
+// certificate was issued at or after t (by the server's clock at the time:
+// a certificate's NotAfter is its issue time plus pki.ClientValidity). Such
+// an endpoint enrolled or renewed under the CA created at t, so that CA is
+// in use.
+func (s *Store) EndpointCertsIssuedSince(ctx context.Context, t time.Time, validity time.Duration) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT cert_not_after FROM endpoints WHERE retired_at='' AND cert_not_after != ''`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var na string
+		if err := rows.Scan(&na); err != nil {
+			return 0, err
+		}
+		if na := parseTime(na); !na.IsZero() && !na.Add(-validity).Before(t) {
+			n++
+		}
+	}
+	return n, rows.Err()
+}
+
+// RetireSupersededEndpoints retires the other active entries with this
+// hostname whose client certificate was issued before caIssued (under a CA
+// that has since been replaced): they can never connect again, and the
+// machine has just enrolled as keep. Each is retired like by an operator
+// (audited, targets not applicable), by system:enrollment.
+func (s *Store) RetireSupersededEndpoints(ctx context.Context, keep, hostname string, caIssued time.Time, validity time.Duration) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT endpoint_id, cert_not_after FROM endpoints
+		WHERE retired_at='' AND endpoint_id != ? AND lower(hostname)=lower(?) AND cert_not_after != ''`, keep, hostname)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id, na string
+		if err := rows.Scan(&id, &na); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		// Issued (by the clock then) before the current CA was created, with
+		// a minute's slack for the two clocks of one machine.
+		if t := parseTime(na); !t.IsZero() && t.Add(-validity).Before(caIssued.Add(-time.Minute)) {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if _, err := s.RetireEndpoint(ctx, "system:enrollment", id, "enrolled again as "+keep+" after the server's CA was replaced (this entry's certificate is from the previous CA)"); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
+}

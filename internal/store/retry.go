@@ -138,9 +138,11 @@ func (s *Store) nextCheckin(ctx context.Context, tx *sql.Tx, e Endpoint, assigne
 }
 
 // TargetStop says why an agent still working on a target should stop before
-// it installs ("" = carry on): the deployment is no longer active (cancelled,
-// paused, completed, rejected) or the target needs no work any more
-// (exception, not applicable, verified, rolled back). Agents ask through
+// it installs ("" = carry on): the deployment was cancelled, paused or
+// rejected, or the target needs no work any more (exception, not applicable,
+// verified, rolled back). A completed deployment is not a stop: it completes
+// on its last ring, and a target of an earlier ring still being retried must
+// finish (nothing else would ever move it on). Agents ask through
 // their progress heartbeats while downloading and once more before the
 // installer starts; a running installer is never interrupted.
 func (s *Store) TargetStop(ctx context.Context, endpointID, deploymentID, packageID string) (string, error) {
@@ -153,7 +155,8 @@ func (s *Store) TargetStop(ctx context.Context, endpointID, deploymentID, packag
 	if err != nil {
 		return "", err
 	}
-	if dstate != "active" {
+	switch dstate {
+	case "cancelled", "paused", "rejected", "pending_approval":
 		return "deployment " + dstate, nil
 	}
 	switch tstate {

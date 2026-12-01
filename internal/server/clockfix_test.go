@@ -89,12 +89,18 @@ func TestReplaceFutureCA(t *testing.T) {
 	saved := clockSynchronized
 	defer func() { clockSynchronized = saved }()
 
+	unused := func(*x509.Certificate) (bool, string) { return false, "" }
 	clockSynchronized = func() bool { return false }
-	if done, err := replaceFutureCA(dir, now, log); done || err != nil {
+	if done, err := replaceFutureCA(dir, now, log, unused); done || err != nil {
 		t.Fatalf("unsynchronized clock: replaced=%v %v", done, err)
 	}
 	clockSynchronized = func() bool { return true }
-	if done, err := replaceFutureCA(dir, now, log); !done || err != nil {
+	// In use (endpoints connected with it, or hold certificates from it): a
+	// time source that is behind must never get a good CA replaced.
+	if done, err := replaceFutureCA(dir, now, log, func(*x509.Certificate) (bool, string) { return true, "endpoints have connected with it" }); done || err != nil {
+		t.Fatalf("CA in use: replaced=%v %v", done, err)
+	}
+	if done, err := replaceFutureCA(dir, now, log, unused); !done || err != nil {
 		t.Fatalf("synchronized clock: replaced=%v %v", done, err)
 	}
 	nca, err := pki.LoadCACert(dir)
@@ -109,7 +115,7 @@ func TestReplaceFutureCA(t *testing.T) {
 		t.Fatalf("old CA kept aside: %v", m)
 	}
 	// A current CA is left alone.
-	if done, _ := replaceFutureCA(dir, time.Now(), log); done {
+	if done, _ := replaceFutureCA(dir, time.Now(), log, unused); done {
 		t.Fatal("current CA replaced")
 	}
 }

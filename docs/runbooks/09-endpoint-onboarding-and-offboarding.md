@@ -94,6 +94,31 @@ Default state directories: Windows `C:\ProgramData\offpatch`, Linux `/var/lib/of
 Always give `-root-pubkey`. Without it the endpoint cannot follow key rotation or revocation and must
 be re-enrolled when keys change (runbooks 03, 04).
 
+## Endpoint security (antivirus) exceptions — Windows
+
+The agent runs as SYSTEM, registers a service, may set the Windows Update service to Manual for
+one `.msu` install, and starts `wusa.exe`, `msiexec.exe`, `dism.exe` and vendor installers. Endpoint
+security that blocks unknown services (e.g. Trend Micro Apex One behaviour monitoring /
+Unauthorized Change Prevention) can stop or disable the `offpatch-agent` service right after it
+starts: Services then shows it **Disabled**, or starting it fails (e.g. "Error 87: The parameter is
+incorrect"), and the endpoint goes offline. The enrollment command checks the service 15 s after
+starting it and, if it is not running or not Automatic, prints what Windows recorded (event 7040
+names the account that changed it) and the list below.
+
+Ask the security team to allow, before the rollout:
+
+| Item | Value |
+|---|---|
+| Program (trusted / approved, incl. child processes) | `C:\Program Files\offpatch\pmagent.exe` |
+| Child processes it starts | `wusa.exe`, `msiexec.exe`, `dism.exe` (Windows), the approved vendor installers |
+| Folders (exclude from real-time scan; content is verified by SHA-256 before use) | `C:\Program Files\offpatch\`, `C:\ProgramData\offpatch\` |
+| Service (may be created and changed) | `offpatch-agent` ("offpatch Endpoint Agent") |
+| Network | `https://<server IP>:8443` (the management server only) |
+
+With a code-signed agent (`make dist` with `SIGN_PFX`, see `scripts/dist.sh`), allow the publisher
+instead of the path. Then run the enrollment command again on the affected PCs: it repairs the
+service in place.
+
 ## Onboarding — mass rollout
 
 1. **One token per site and group set**, `max_uses` slightly above the machine count, short expiry:

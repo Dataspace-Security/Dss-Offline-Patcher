@@ -293,8 +293,8 @@ func (s *Server) checkServerCert(ctx context.Context, now time.Time) error {
 	if s.cfg.PKIDir != "" {
 		if ca, err := pki.LoadCACert(s.cfg.PKIDir); err == nil && now.Before(ca.NotBefore) {
 			if err := s.store.RaiseAlert(ctx, "critical", "server_cert_not_yet_valid", "ca", pki.SerialHex(ca), fmt.Sprintf(
-				"the internal CA is valid only from %s, %s from now: it was created while the server's clock was ahead. Nothing it signed is trusted until then. "+
-					"Do not replace it (enrolled agents trust this CA): fix the clock and wait until that time",
+				"the internal CA is valid only from %s, %s from now: it was created while the server's clock was ahead (or the clock is now behind). Nothing it signed is trusted until then. "+
+					"Check the clock and its time source. If the clock is right and no endpoint uses this CA, restarting pmserver (or re-running the installer) replaces it; endpoints then run the enrollment command again. A CA that endpoints use is never replaced: then the clock is wrong",
 				ca.NotBefore.UTC().Format("2006-01-02 15:04 UTC"), fmtAhead(ca.NotBefore.Sub(now)))); err != nil {
 				return err
 			}

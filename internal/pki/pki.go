@@ -217,10 +217,24 @@ func (ca *CA) IssueServer(dir string, hosts []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeKey(filepath.Join(dir, ServerKey), key); err != nil {
+	// Both files are written next to their final names and renamed into
+	// place, key first: a reader never sees a half-written file, and a
+	// crash between the renames leaves at worst a pair that the next
+	// reissue replaces.
+	keyTmp, certTmp := filepath.Join(dir, ServerKey+".new"), filepath.Join(dir, ServerCert+".new")
+	if err := writeKey(keyTmp, key); err != nil {
 		return err
 	}
-	return writePEM(filepath.Join(dir, ServerCert), "CERTIFICATE", der, 0o644)
+	if err := writePEM(certTmp, "CERTIFICATE", der, 0o644); err != nil {
+		os.Remove(keyTmp)
+		return err
+	}
+	if err := os.Rename(keyTmp, filepath.Join(dir, ServerKey)); err != nil {
+		os.Remove(keyTmp)
+		os.Remove(certTmp)
+		return err
+	}
+	return os.Rename(certTmp, filepath.Join(dir, ServerCert))
 }
 
 // SignClientCSR issues a client certificate for an endpoint. The subject is

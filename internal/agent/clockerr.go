@@ -2,10 +2,43 @@ package agent
 
 import (
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"time"
 )
+
+// pemCerts parses the certificates in a PEM file (the pinned CA).
+func pemCerts(b []byte) []*x509.Certificate {
+	var out []*x509.Certificate
+	for {
+		var blk *pem.Block
+		if blk, b = pem.Decode(b); blk == nil {
+			return out
+		}
+		if c, err := x509.ParseCertificate(blk.Bytes); err == nil && blk.Type == "CERTIFICATE" {
+			out = append(out, c)
+		}
+	}
+}
+
+// caNotYetValid turns a failed verification into "the CA is not valid yet"
+// when that is the reason: Go reports a CA outside its validity only as an
+// unknown authority (its hint is not exported), so the agent checks itself
+// whether the server's certificate verifies once a pinned CA that starts in
+// the future is valid. Otherwise err is returned unchanged.
+func caNotYetValid(leaf *x509.Certificate, roots *x509.CertPool, cas []*x509.Certificate, now time.Time, err error) error {
+	for _, ca := range cas {
+		if !now.Before(ca.NotBefore) {
+			continue
+		}
+		if _, verr := leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: ca.NotBefore.Add(time.Second)}); verr == nil {
+			return x509.CertificateInvalidError{Cert: ca, Reason: x509.Expired,
+				Detail: fmt.Sprintf("current time %s is before %s", now.Format(time.RFC3339), ca.NotBefore.UTC().Format(time.RFC3339))}
+		}
+	}
+	return err
+}
 
 // explainCertTime adds what a certificate time error means: "x509:
 // certificate has expired or is not yet valid" was all an endpoint showed

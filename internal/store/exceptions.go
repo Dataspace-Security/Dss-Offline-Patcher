@@ -92,7 +92,10 @@ func (s *Store) CreateException(ctx context.Context, actor string, n NewExceptio
 			return err
 		}
 		// Apply immediately to outstanding targets.
-		where := `t.endpoint_id=? AND t.state IN ('pending','failed','deferred') AND d.state IN ('active','paused') AND d.operation='install'`
+		// Also a target still downloading: the agent (0.10.3+) learns it from
+		// its next progress heartbeat or its pre-install check and does not
+		// install. An installer already running is never interrupted.
+		where := `t.endpoint_id=? AND t.state IN ('pending','failed','deferred','downloading','downloaded') AND d.state IN ('active','paused') AND d.operation='install'`
 		args := []any{n.EndpointID}
 		if n.PackageID != "" {
 			where += ` AND t.package_id=?`

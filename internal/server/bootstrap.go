@@ -195,7 +195,15 @@ func (s *Server) bootstrapWindowsCmd(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write(buf.Bytes())
+	w.Write(crlf(buf.Bytes()))
+}
+
+// crlf gives a batch file Windows line endings. cmd.exe finds `call :label`
+// and `goto` targets reliably only in CRLF files: with LF endings a label is
+// missed depending on where it falls in the file ("The system cannot find
+// the batch label specified - CurlRetry", bank, 1 Dec 2026).
+func crlf(b []byte) []byte {
+	return bytes.ReplaceAll(bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")), []byte("\n"), []byte("\r\n"))
 }
 
 func (s *Server) bootstrapFile(w http.ResponseWriter, r *http.Request) {

@@ -52,6 +52,12 @@ type Server struct {
 	tlsBase  *tls.Config
 	reissued atomic.Pointer[tls.Config]
 	tlsMu    sync.Mutex
+	// certMu: one server-certificate reissue at a time (startup auto-heal and
+	// the alert sweep's renewTLS can otherwise interleave their file writes).
+	certMu sync.Mutex
+	// caUseNoted: this process has recorded that endpoints use the current CA
+	// (store.MetaCAInUse), so it is never replaced as "unused".
+	caUseNoted atomic.Bool
 
 	// Set by TLSConfig before serving: whether the CA is sent in the chain
 	// (needed to pin it) and the names/IPs the server certificate covers.
@@ -119,7 +125,7 @@ func New(cfg *Config, st *store.Store, rp *repo.Repo, ui fs.FS, log *slog.Logger
 	if cfg.PKIDir != "" {
 		// A CA created while the clock was ahead is replaced once the clock
 		// is synchronized (any start of pmserver; the installer does the same).
-		if _, err := replaceFutureCA(cfg.PKIDir, time.Now(), log); err != nil {
+		if _, err := replaceFutureCA(cfg.PKIDir, time.Now(), log, caInUse(st)); err != nil {
 			log.Error("could not replace the future-dated CA", "err", err)
 		}
 		ca, err := pki.Load(cfg.PKIDir)
@@ -224,10 +230,13 @@ func (s *Server) autoHealServerCert() {
 	if s.ca == nil || s.cfg.PKIDir == "" || s.cfg.TLSCert == "" {
 		return
 	}
-	// Only auto-heal if TLSCert is inside PKIDir (the internal server certificate, not an external custom cert)
-	if filepath.Dir(filepath.Clean(s.cfg.TLSCert)) != filepath.Clean(s.cfg.PKIDir) {
+	// Only the internal server certificate (pki_dir/server.pem), never an
+	// external certificate, even one kept in the PKI directory.
+	if !s.internalCert() {
 		return
 	}
+	s.certMu.Lock()
+	defer s.certMu.Unlock()
 
 	existing, err := pki.LoadServerCert(s.cfg.PKIDir)
 	var currentHosts []string
@@ -308,17 +317,29 @@ func (s *Server) autoHealServerCert() {
 // before issue, so a correct clock never gets here).
 const certFutureSlack = 5 * time.Minute
 
+// internalCert: the served certificate is the internal one (server.pem and
+// server.key in pki_dir, issued by the internal CA), which the server may
+// reissue itself.
+func (s *Server) internalCert() bool {
+	if s.ca == nil || s.cfg.PKIDir == "" || s.cfg.TLSCert == "" {
+		return false
+	}
+	dir := filepath.Clean(s.cfg.PKIDir)
+	return filepath.Clean(s.cfg.TLSCert) == filepath.Join(dir, pki.ServerCert) && filepath.Clean(s.cfg.TLSKey) == filepath.Join(dir, pki.ServerKey)
+}
+
 // reissueServerCert issues a new internal server certificate for hosts with
-// the internal CA (agents pin the CA, so they keep trusting it), keeping the
-// previous files as .old.
+// the internal CA (agents pin the CA, so they keep trusting it), keeping
+// copies of the previous files (server.pem.old-<time>). s.certMu must be held.
 func (s *Server) reissueServerCert(hosts []string) error {
+	stamp := time.Now().UTC().Format("20060102T150405Z")
 	for _, f := range []string{pki.ServerCert, pki.ServerKey} {
 		p := filepath.Join(s.cfg.PKIDir, f)
-		if _, err := os.Stat(p); err == nil {
-			_ = os.Rename(p, p+".old")
+		if b, err := os.ReadFile(p); err == nil {
+			_ = os.WriteFile(p+".old-"+stamp, b, 0o600)
 		}
 	}
-	return s.ca.IssueServer(s.cfg.PKIDir, hosts)
+	return s.ca.IssueServer(s.cfg.PKIDir, hosts) // replaces both files atomically
 }
 
 // renewTLS reissues a future-dated internal server certificate while the
@@ -326,8 +347,15 @@ func (s *Server) reissueServerCert(hosts []string) error {
 // it did; false when the certificate is not the internal one, or there is no
 // CA key (then the alert asks for pmserver reissue-server-cert).
 func (s *Server) renewTLS(c *x509.Certificate) (bool, error) {
-	if s.ca == nil || s.cfg.PKIDir == "" || filepath.Dir(filepath.Clean(s.cfg.TLSCert)) != filepath.Clean(s.cfg.PKIDir) {
+	if !s.internalCert() {
 		return false, nil
+	}
+	s.certMu.Lock()
+	defer s.certMu.Unlock()
+	// The startup auto-heal may have fixed it meanwhile: only act on what is
+	// on disk now.
+	if cur, err := pki.LoadServerCert(s.cfg.PKIDir); err == nil && !time.Now().Add(certFutureSlack).Before(cur.NotBefore) {
+		return s.useServerCertFile()
 	}
 	hosts := append([]string{}, c.DNSNames...)
 	for _, ip := range c.IPAddresses {
@@ -339,6 +367,13 @@ func (s *Server) renewTLS(c *x509.Certificate) (bool, error) {
 	if err := s.reissueServerCert(hosts); err != nil {
 		return false, err
 	}
+	return s.useServerCertFile()
+}
+
+// useServerCertFile serves the internal certificate now on disk to new
+// connections (no restart). The config keeps HTTP/2 and HTTP/1.1 in ALPN,
+// as net/http offers them on its own copy of the base config.
+func (s *Server) useServerCertFile() (bool, error) {
 	pair, err := tls.LoadX509KeyPair(s.cfg.TLSCert, s.cfg.TLSKey)
 	if err != nil {
 		return false, err
@@ -351,6 +386,11 @@ func (s *Server) renewTLS(c *x509.Certificate) (bool, error) {
 		next := base.Clone()
 		next.Certificates = []tls.Certificate{pair}
 		next.GetConfigForClient = nil
+		for _, p := range []string{"h2", "http/1.1"} {
+			if !slices.Contains(next.NextProtos, p) {
+				next.NextProtos = append(next.NextProtos, p)
+			}
+		}
 		s.reissued.Store(next)
 	}
 	return true, nil
@@ -593,6 +633,7 @@ func (s *Server) requireAgent(h http.HandlerFunc) http.Handler {
 				return
 			}
 			id = c.Subject.CommonName
+			s.noteCAInUse(r.Context())
 		case s.cfg.InsecureHTTP:
 			tok := bearer(r)
 			eid, err := s.store.EndpointIDBySecret(r.Context(), tok)
@@ -1118,6 +1159,16 @@ func (s *Server) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if s.ca != nil {
+		// A PC enrolled again after the CA was replaced (its enrollment command
+		// does this by itself): its old entry can never connect again, so it
+		// is retired instead of lingering as a duplicate.
+		if n, err := s.store.RetireSupersededEndpoints(context.WithoutCancel(r.Context()), id, req.Hostname, s.ca.Cert.NotBefore.Add(time.Hour), pki.ClientValidity); err != nil {
+			s.log.Warn("could not retire the previous entries of a re-enrolled endpoint", "hostname", req.Hostname, "err", err)
+		} else if n > 0 {
+			s.log.Info("retired previous entries of a re-enrolled endpoint (certificates from a replaced CA)", "hostname", req.Hostname, "count", n)
+		}
+	}
 	resp := map[string]string{"endpoint_id": id}
 	if s.ca != nil {
 		resp["certificate"] = certPEM
@@ -1237,7 +1288,6 @@ func (s *Server) agentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ok { // progress for deployments the endpoint is not in is ignored
-			s.progress.put(eid, *p)
 			// Tell an agent still downloading (or about to install) that the
 			// deployment was cancelled or paused, or the target needs no work:
 			// it aborts the download and does not start the installer.
@@ -1248,9 +1298,11 @@ func (s *Server) agentHeartbeat(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if why != "" {
+				s.progress.drop(eid, p.DeploymentID) // stopped: no stale "downloading N %" in the console
 				writeJSON(w, http.StatusOK, map[string]any{"stop": true, "reason": why})
 				return
 			}
+			s.progress.put(eid, *p)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1381,4 +1433,16 @@ func rawCerts(cs []*x509.Certificate) [][]byte {
 		out[i] = c.Raw
 	}
 	return out
+}
+
+// noteCAInUse records (once per process and CA) that endpoints connect with
+// the current internal CA: such a CA is never replaced as unused.
+func (s *Server) noteCAInUse(ctx context.Context) {
+	if s.ca == nil || s.caUseNoted.Swap(true) {
+		return
+	}
+	if err := s.store.SetMeta(context.WithoutCancel(ctx), store.MetaCAInUse, pki.Fingerprint(s.ca.Cert)); err != nil {
+		s.caUseNoted.Store(false)
+		s.log.Warn("could not record the CA in use", "err", err)
+	}
 }

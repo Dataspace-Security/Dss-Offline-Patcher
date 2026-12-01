@@ -127,6 +127,7 @@ PUBLIC_DOMAIN_IN="" PUBLIC_CERT_IN="" PUBLIC_KEY_IN="" ACME_CHALLENGE="" CF_CRED
 OTHER_ARGS=0                         # 1 = an option other than the public-certificate ones was given
 CONSOLE_PROXY_PORT_IN="" NO_CONSOLE_PROXY=0   # --console-proxy-port / --no-console-proxy
 NTP_SERVERS_IN="" NO_NTP_SERVER=0 TIMEZONE_IN="" SET_TIME_IN=""   # clock options
+CA_FP_BEFORE="" CA_START_BEFORE=0 CA_REPLACED=0   # a future-dated CA replaced by pmserver at start
 
 PREFIX=/opt/offpatch                 # binaries
 ETC=/etc/offpatch                    # config, PKI, keys
@@ -1157,12 +1158,18 @@ NTP_DROPIN=/etc/systemd/timesyncd.conf.d/offpatch.conf
 CHRONY_SOURCES=/etc/chrony/sources.d/offpatch.sources
 ntp_synced() { [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)" = yes ]; }
 chrony_active() { [ $HAVE_SYSTEMD = 1 ] && systemctl is-active --quiet chrony 2>/dev/null; }
+# systemd-timesyncd installed and not masked (VMs that take their time from the host often mask it;
+# `systemctl cat` succeeds on a masked unit, but restarting it fails).
+timesyncd_usable() {
+  [ $HAVE_SYSTEMD = 1 ] && systemctl cat systemd-timesyncd >/dev/null 2>&1 &&
+    [ "$(systemctl is-enabled systemd-timesyncd 2>/dev/null || true)" != masked ]
+}
 configure_ntp() { # [hosts [how]]: default $NTP_SERVERS (space or comma separated); empty = remove ours
   local hosts=${1-$NTP_SERVERS} how=${2:---ntp-server} h
   hosts=${hosts//,/ }
   if chrony_active; then
     if [ -z "$hosts" ]; then
-      [ ! -f "$CHRONY_SOURCES" ] || { rm -f "$CHRONY_SOURCES"; chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony; ok "NTP: removed the offpatch chrony sources"; }
+      [ ! -f "$CHRONY_SOURCES" ] || { rm -f "$CHRONY_SOURCES"; chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony || true; ok "NTP: removed the offpatch chrony sources"; }
       return 0
     fi
     grep -qs '^sourcedir /etc/chrony/sources.d' /etc/chrony/chrony.conf || {
@@ -1170,24 +1177,30 @@ configure_ntp() { # [hosts [how]]: default $NTP_SERVERS (space or comma separate
       return 0; }
     mkdir -p "$(dirname "$CHRONY_SOURCES")"
     { echo "# Written by install-ubuntu.sh ($how)"; for h in $hosts; do echo "server $h iburst"; done; } > "$CHRONY_SOURCES"
-    chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony
-    ok "NTP: chrony uses $hosts ($CHRONY_SOURCES)"
+    if chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony; then
+      ok "NTP: chrony uses $hosts ($CHRONY_SOURCES)"
+    else
+      warn "NTP: wrote $CHRONY_SOURCES but chrony could not reload it (journalctl -u chrony)"
+    fi
     return 0
   fi
   if [ -z "$hosts" ]; then
     [ ! -f "$NTP_DROPIN" ] || { rm -f "$NTP_DROPIN"; systemctl restart systemd-timesyncd 2>/dev/null || true; ok "NTP: removed $NTP_DROPIN"; }
     return 0
   fi
-  if [ $HAVE_SYSTEMD = 0 ] || ! systemctl cat systemd-timesyncd >/dev/null 2>&1; then
-    warn "NTP: neither systemd-timesyncd nor chrony is installed (offline: apt install systemd-timesyncd from your mirror); $hosts not configured"
+  if ! timesyncd_usable; then
+    warn "NTP: neither chrony nor a usable systemd-timesyncd (missing or masked: this machine may take its time from a hypervisor); $hosts not configured"
     return 0
   fi
   mkdir -p "$(dirname "$NTP_DROPIN")"
   # FallbackNTP empty: never fall back to Ubuntu's public servers from an isolated zone.
   printf '# Written by install-ubuntu.sh (%s)\n[Time]\nNTP=%s\nFallbackNTP=\n' "$how" "$hosts" > "$NTP_DROPIN"
   timedatectl set-ntp true 2>/dev/null || true
-  systemctl restart systemd-timesyncd
-  ok "NTP: systemd-timesyncd uses $hosts ($NTP_DROPIN)"
+  if systemctl restart systemd-timesyncd; then
+    ok "NTP: systemd-timesyncd uses $hosts ($NTP_DROPIN)"
+  else
+    warn "NTP: wrote $NTP_DROPIN but systemd-timesyncd did not restart (journalctl -u systemd-timesyncd)"
+  fi
 }
 # This network's own servers that may serve time: the DNS servers this machine uses and its default
 # gateway (in bank networks usually the domain controllers and core routers, which serve NTP).
@@ -1210,7 +1223,7 @@ ntp_source() { # the server the clock synced from, when the time service says
 setup_clock() {
   command -v timedatectl >/dev/null || { warn "timedatectl not found: cannot check the clock"; return 0; }
   if [ -n "$TIMEZONE_IN" ]; then
-    timedatectl list-timezones 2>/dev/null | grep -qx "$TIMEZONE_IN" || die "--timezone: unknown zone $TIMEZONE_IN (timedatectl list-timezones)"
+    grep -qx -- "$TIMEZONE_IN" <<<"$(timedatectl list-timezones 2>/dev/null || true)" || die "--timezone: unknown zone $TIMEZONE_IN (timedatectl list-timezones)"
     timedatectl set-timezone "$TIMEZONE_IN"
     ok "time zone set to $TIMEZONE_IN"
   fi
@@ -1219,15 +1232,17 @@ setup_clock() {
     timedatectl set-time "$SET_TIME_IN" || die "--set-time: timedatectl refused \"$SET_TIME_IN\""
     ok "clock set to $SET_TIME_IN ($(date +%Z)); it drifts without an NTP source"
   fi
-  if [ -n "$NTP_SERVERS" ] || [ $NO_NTP_SERVER = 1 ]; then configure_ntp; fi
-  local i auto=""
-  if [ -n "$NTP_SERVERS" ] && ! ntp_synced; then
+  # --set-time is a deliberate manual clock: a remembered NTP server is not turned back on in this run.
+  if { [ -n "$NTP_SERVERS" ] && [ -z "$SET_TIME_IN" ]; } || [ $NO_NTP_SERVER = 1 ]; then configure_ntp; fi
+  local i auto="" ntp_was
+  if [ -n "$NTP_SERVERS" ] && [ -z "$SET_TIME_IN" ] && ! ntp_synced; then
     for i in $(seq 1 30); do ntp_synced && break; sleep 1; done
   fi
   # Fixed automatically: not synchronized and no time source given, so try this network's own
   # servers. The time service keeps the clock right from then on; nothing to run again.
-  if ! ntp_synced && [ -z "$NTP_SERVERS" ] && [ $NO_NTP_SERVER = 0 ] && [ -z "$SET_TIME_IN" ]; then
+  if ! ntp_synced && [ -z "$NTP_SERVERS" ] && [ $NO_NTP_SERVER = 0 ] && [ -z "$SET_TIME_IN" ] && { chrony_active || timesyncd_usable; }; then
     auto=$(ntp_candidates)
+    ntp_was=$(timedatectl show -p NTP --value 2>/dev/null || true)
     if [ -n "$auto" ]; then
       echo "  clock not synchronized and no --ntp-server: trying this network's own servers as time sources: $auto"
       configure_ntp "$auto" "automatic: this network's DNS servers / gateway"
@@ -1236,7 +1251,9 @@ setup_clock() {
         local src; src=$(ntp_source)
         ok "clock now synchronized automatically from ${src:-one of $auto} (kept in sync from now on; --ntp-server <IP> to choose another)"
       else
-        configure_ntp "" # none of them serves time: leave the time service as it was
+        # None of them serves time: leave the time service exactly as it was.
+        configure_ntp ""
+        [ "$ntp_was" != no ] || timedatectl set-ntp false 2>/dev/null || true
         warn "none of this network's DNS servers / gateway ($auto) answered as a time server within 30 s"
       fi
     fi
@@ -1247,7 +1264,9 @@ setup_clock() {
   else
     warn "clock NOT synchronized. Server time: $(date -u '+%Y-%m-%d %H:%M:%S UTC') = $(date '+%Y-%m-%d %H:%M') in time zone $zone."
     warn "Compare it with a clock you trust. If it is off, two-step sign-in codes are refused and bundles may be rejected:"
-    if [ -n "$NTP_SERVERS" ]; then
+    if [ -n "$SET_TIME_IN" ]; then
+      warn "  set by hand with --set-time (time sync is off; ${NTP_SERVERS:+the remembered NTP server(s) $NTP_SERVERS are used again on the next run, }it drifts without a time source)"
+    elif [ -n "$NTP_SERVERS" ]; then
       warn "  NTP server(s) $NTP_SERVERS configured but not reached in 30 s: allow UDP 123 to them (timedatectl timesync-status)"
     else
       warn "  sudo $0 --ntp-server <bank NTP server IP>    (or once: --timezone <Area/City> --set-time \"YYYY-MM-DD HH:MM\")"
@@ -2109,32 +2128,12 @@ if [ $IS_SERVER = 1 ]; then
         warn "server certificate is valid only from $(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC') and reissuing it failed: sudo -u $SVC_USER $PREFIX/bin/pmserver reissue-server-cert -dir $ETC/pki"
       fi
     fi
-    st=$(cert_start "$ETC/pki/ca.pem")
-    if [ -f "$ETC/pki/ca.pem" ] && [ "$st" -gt $((now_s + 300)) ]; then
-      if ntp_synced; then
-        # The clock is right now (synchronized), so this CA really starts in the future: no endpoint
-        # or browser with a correct clock has ever accepted it, and nothing can depend on it. Replace
-        # it (kept aside); endpoints enroll again with the console's enrollment command, which
-        # notices the new CA by itself (pmagent same-ca).
-        ca_from=$(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC')
-        aside="$ETC/pki.future-dated-$(date -u +%Y%m%dT%H%M%SZ)"
-        cp -a "$ETC/pki" "$aside"
-        rm -f "$ETC/pki/ca.pem" "$ETC/pki/ca.key" "$ETC/pki/server.pem" "$ETC/pki/server.key"
-        if as_user "$SVC_USER" "$PREFIX/bin/pmserver" init-pki -dir "$ETC/pki" -hosts "$HOSTS" >/dev/null; then
-          banner "The internal CA was created while this machine's clock was ahead (valid only from $ca_from)," \
-                 "so no endpoint could connect. It was REPLACED by a new CA (the old one is kept in $aside)." \
-                 "On each PC run the console's enrollment command again (Endpoints -> Create enrollment token):" \
-                 "it notices the new CA and enrolls the PC afresh. Then retire the PCs' old entries in the console."
-        else
-          rm -rf "$ETC/pki"; mv "$aside" "$ETC/pki"
-          warn "could not create a new internal CA; the previous one is back in place (valid only from $ca_from)"
-        fi
-      else
-        banner "The internal CA is valid only from $(date -u -d "@$st" '+%Y-%m-%d %H:%M UTC'): it was created while this machine's clock" \
-               "was ahead, or this machine's clock is now behind. Endpoints and browsers refuse everything it signed until then." \
-               "The clock is not synchronized, so the CA is NOT replaced: fix the clock (--ntp-server, or --timezone/--set-time) and run this again."
-      fi
-    fi
+    # A CA that starts in the future is replaced by pmserver itself when it starts (below), and only
+    # when the clock is synchronized AND no endpoint uses it (none connected with it, none holds a
+    # certificate issued under it): a time source that is behind never gets a good CA replaced.
+    # Remember it to report the outcome once pmserver runs.
+    CA_FP_BEFORE=$(openssl x509 -in "$ETC/pki/ca.pem" -noout -fingerprint -sha256 2>/dev/null || true)
+    CA_START_BEFORE=$(cert_start "$ETC/pki/ca.pem")
   fi
   if [ -d "$ETC/pki" ]; then
     # Everything to $SVC_USER except public/ (root-owned: the certbot hook writes there as root, N-1).
@@ -2374,6 +2373,21 @@ PY
     [ $SERVER_CONFIGURED = 0 ] || [ ! -d "$PREFIX/bin.prev" ] || printf '%s' "
      Upgrade: previous binaries are in $PREFIX/bin.prev and the pre-upgrade backup in $BACKUP_DIR/pre-upgrade-*
      (roll back: runbook 05, restore that backup with the previous pmserver, then start offpatch-server)")"
+  # pmserver replaces a future-dated CA at start when that is safe; say what happened.
+  if [ -n "$CA_FP_BEFORE" ] && [ -f "$ETC/pki/ca.pem" ]; then
+    ca_fp_now=$(openssl x509 -in "$ETC/pki/ca.pem" -noout -fingerprint -sha256 2>/dev/null || true)
+    if [ -n "$ca_fp_now" ] && [ "$ca_fp_now" != "$CA_FP_BEFORE" ]; then
+      as_user "$SVC_USER" chmod 0644 "$ETC/pki/ca.pem" || true
+      CA_REPLACED=1
+      banner "The internal CA had been created while this machine's clock was ahead and no endpoint used it, so pmserver" \
+             "REPLACED it (old files in $ETC/pki/future-dated-*). On each PC run the console's enrollment command once" \
+             "(Endpoints -> Create enrollment token): it notices the new CA and enrolls the PC afresh."
+    elif [ "$CA_START_BEFORE" -gt $(( $(date -u +%s) + 300 )) ]; then
+      banner "The internal CA is valid only from $(date -u -d "@$CA_START_BEFORE" '+%Y-%m-%d %H:%M UTC'), and it was NOT replaced: either the clock" \
+             "is not synchronized, or endpoints use this CA (then the clock or its time source is wrong)." \
+             "See: journalctl -u offpatch-server | grep -i 'internal CA'. Fix the clock (--ntp-server) and run this again."
+    fi
+  fi
   if [ -n "$CONSOLE_PROXY_PORT" ]; then
     # As the proxy would: the listener refuses requests that name no client address.
     if curl -fs -o /dev/null -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 127.0.0.1' "http://127.0.0.1:$CONSOLE_PROXY_PORT/"; then
@@ -2694,6 +2708,18 @@ fi
 
 if [ "$ROLE" = all ] && [ $WITH_AGENT = 1 ]; then
   step "Local agent (this machine as a managed endpoint)"
+  # Pinned to a CA the server no longer has (replaced: it was created while the clock was ahead)?
+  # Then it can never connect again: enroll it afresh, keeping the old identity aside.
+  if [ -f "$AGENT_STATE/agent.json" ] && [ $INSECURE = 0 ] && [ -f "$ETC/pki/ca.pem" ]; then
+    rc=0; "$PREFIX/bin/pmagent" same-ca -state-dir "$AGENT_STATE" -ca "$ETC/pki/ca.pem" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" = 10 ]; then
+      [ $HAVE_SYSTEMD = 0 ] || systemctl stop offpatch-agent 2>/dev/null || true
+      aside="$AGENT_STATE.previous-$(date -u +%Y%m%dT%H%M%SZ)"
+      mv "$AGENT_STATE" "$aside"
+      install -d -m 0700 "$AGENT_STATE"
+      warn "the local agent trusted the server's previous CA; enrolling it again (old identity kept in $aside)"
+    fi
+  fi
   if [ ! -f "$AGENT_STATE/agent.json" ]; then
     # One-use enrollment token from the server itself (as the service user; audited).
     tokout=$(cd / && runuser -u "$SVC_USER" -- "$PREFIX/bin/pmserver" enroll-token -config "$ETC/pmserver.json" -groups linux,lab -site lab -hours 1 2>&1 || true)

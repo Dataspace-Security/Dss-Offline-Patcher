@@ -21,7 +21,9 @@ import (
 	"offpatch/internal/pki"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -313,6 +315,10 @@ func TestServerReissuesFutureCertWhileRunning(t *testing.T) {
 	if as, _ := s.store.ListAlerts(ctx, true); len(as) != 0 {
 		t.Fatalf("fixed by itself, no alert expected: %+v", as)
 	}
+	// The replacement config keeps HTTP/2 (net/http adds it only to its own copy).
+	if next := s.reissued.Load(); next == nil || !slices.Contains(next.NextProtos, "h2") || !slices.Contains(next.NextProtos, "http/1.1") {
+		t.Fatalf("reissued config ALPN: %+v", next)
+	}
 	// A client pinning the CA connects to the running server: it gets the
 	// reissued certificate (the old one would be "not yet valid").
 	pool := x509.NewCertPool()
@@ -323,4 +329,57 @@ func TestServerReissuesFutureCertWhileRunning(t *testing.T) {
 		t.Fatalf("client after reissue: %v", err)
 	}
 	resp.Body.Close()
+}
+
+// Only the internal certificate (pki_dir/server.pem) is reissued by the
+// server: another certificate kept in the PKI directory raises the alert
+// instead of being "fixed" over and over.
+func TestRenewTLSOnlyInternalCert(t *testing.T) {
+	s := newTestServer(t)
+	dir := t.TempDir()
+	if err := pki.Init(dir, []string{"127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := pki.Load(dir)
+	s.ca, s.cfg.PKIDir = ca, dir
+	s.cfg.TLSCert, s.cfg.TLSKey = filepath.Join(dir, "bank.pem"), filepath.Join(dir, "bank.key")
+	writeCert(t, s.cfg.TLSCert, time.Now().Add(5*time.Hour+365*24*time.Hour)) // starts in 5 h
+	if err := s.checkServerCert(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if as, _ := s.store.ListAlerts(context.Background(), true); len(as) != 1 || as[0].Kind != "server_cert_not_yet_valid" {
+		t.Fatalf("external certificate: want the alert, got %+v", as)
+	}
+	if s.reissued.Load() != nil {
+		t.Fatal("external certificate replaced in memory")
+	}
+}
+
+// The startup auto-heal and the sweep's reissue never interleave their
+// writes: whatever runs at once, server.pem and server.key stay a pair.
+func TestConcurrentReissueKeepsPair(t *testing.T) {
+	s := newTestServer(t)
+	dir := t.TempDir()
+	if err := pki.Init(dir, []string{"127.0.0.1", "pm.test"}); err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := pki.Load(dir)
+	s.ca, s.cfg.PKIDir = ca, dir
+	s.cfg.TLSCert, s.cfg.TLSKey = filepath.Join(dir, pki.ServerCert), filepath.Join(dir, pki.ServerKey)
+	c, _ := pki.LoadServerCert(dir)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			s.certMu.Lock()
+			s.reissueServerCert([]string{"127.0.0.1", "pm.test"})
+			s.certMu.Unlock()
+		}()
+		go func() { defer wg.Done(); s.renewTLS(c) }()
+	}
+	wg.Wait()
+	if _, err := tls.LoadX509KeyPair(s.cfg.TLSCert, s.cfg.TLSKey); err != nil {
+		t.Fatalf("server.pem and server.key no longer match: %v", err)
+	}
 }

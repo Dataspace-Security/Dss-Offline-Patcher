@@ -23,6 +23,19 @@ $Trusted = @('S-1-5-18', 'S-1-5-32-544') # SYSTEM, Administrators
 
 function Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 
+# When the service does not start, or is stopped or disabled right after it starts, show what
+# Windows itself recorded (who changed it, why it failed): endpoint security software that blocks
+# unknown services is the usual cause, and these lines are what its administrators need.
+function Show-ServiceProblem {
+  Write-Warning "The $Service service is not running as it should. What Windows reports:"
+  Get-CimInstance Win32_Service -Filter "Name='$Service'" -ErrorAction SilentlyContinue | Format-List Name, StartMode, State, ExitCode, PathName | Out-Host
+  Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7000, 7009, 7023, 7024, 7031, 7034, 7040 } -MaxEvents 300 -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'offpatch' } | Select-Object -First 6 TimeCreated, Id, UserId, Message | Format-List | Out-Host
+  Write-Warning ("If endpoint security (antivirus, e.g. Trend Micro Apex One) blocked or disabled it, ask your security team to allow " +
+    "$Exe (and the installers it starts: wusa.exe, msiexec.exe, dism.exe), the folders $Dir and $State, the service $Service, " +
+    "and connections to $Server. Event 7040 above names the account that changed the service.")
+}
+
 # The folders run code and hold the agent's private key as SYSTEM: they must be
 # owned by SYSTEM/Administrators and writable by nobody else. A folder someone
 # else created first (owner, junction) is moved aside, never trusted.
@@ -149,7 +162,14 @@ try {
     throw 'The offpatch-agent service is marked for deletion (Services shows it as Disabled): close the Services window, Event Viewer and Task Manager, then run this command again (or restart the computer first).'
   }
   if ($LASTEXITCODE -ne 0) { throw "service install failed (exit code $LASTEXITCODE)" }
-  Start-Service $Service
+  try { Start-Service $Service } catch { Show-ServiceProblem; throw }
+  # Security software often stops or disables a new service a few seconds after it starts.
+  Start-Sleep -Seconds 15
+  $now = Get-CimInstance Win32_Service -Filter "Name='$Service'" -ErrorAction SilentlyContinue
+  if (-not $now -or $now.State -ne 'Running' -or $now.StartMode -ne 'Auto') {
+    Show-ServiceProblem
+    throw "the $Service service was stopped or changed right after it started (state $($now.State), start $($now.StartMode))"
+  }
 } catch {
   if ($previous -and -not $enrolledNow) {
     # Re-enrollment failed: put the previous identity back so the agent keeps working.

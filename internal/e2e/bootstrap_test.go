@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -191,8 +192,29 @@ func TestWindowsBootstrapCmd(t *testing.T) {
 			t.Fatalf("script lacks %q", want)
 		}
 	}
-	if strings.Contains(cmd, "service uninstall") || !strings.Contains(cmd, `"%EXE%" service install -state-dir "%STATE%"`) || !strings.Contains(cmd, "if errorlevel 3 (") {
+	// cmd.exe finds `call :label` / `goto :label` reliably only with CRLF line endings: with LF a
+	// label is missed depending on its position ("cannot find the batch label specified -
+	// CurlRetry", bank, 1 Dec 2026). Every line ends in CRLF, and every target label exists.
+	if strings.Count(cmd, "\n") != strings.Count(cmd, "\r\n") {
+		t.Fatal("windows.cmd must be served with CRLF line endings")
+	}
+	labels := map[string]bool{}
+	for _, l := range strings.Split(cmd, "\r\n") {
+		if strings.HasPrefix(l, ":") && !strings.HasPrefix(l, "::") {
+			labels[strings.ToLower(strings.Fields(l)[0])] = true
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?i)(?:call|goto) (:[A-Za-z][A-Za-z0-9_]*)`).FindAllStringSubmatch(cmd, -1) {
+		if l := strings.ToLower(m[1]); l != ":eof" && !labels[l] {
+			t.Errorf("windows.cmd jumps to %s, which is not defined", m[1])
+		}
+	}
+	if strings.Contains(cmd, "service uninstall") || !strings.Contains(cmd, `"%EXE%" service install -state-dir "%STATE%"`) || !strings.Contains(cmd, "if errorlevel 3 if not errorlevel 4 (") {
 		t.Fatal("windows.cmd must repair the service in place and explain exit code 3 (marked for deletion)")
+	}
+	// Delayed expansion eats "!" in echo lines; exit code 3 (marked for deletion) is matched exactly.
+	if strings.Contains(cmd, "echo   !") || strings.Contains(cmd, "echo   ! ") || !strings.Contains(cmd, "if errorlevel 3 if not errorlevel 4 (") {
+		t.Fatal("windows.cmd: no '!' markers in echo, and exit code 3 matched exactly")
 	}
 	if !strings.Contains(cmd, `"%EXE%" same-ca -state-dir "%STATE%" -ca "%CAFILE%"`) || !strings.Contains(cmd, "if not errorlevel 10 goto :afterca") {
 		t.Fatal("windows.cmd must re-enroll when the server's CA changed")

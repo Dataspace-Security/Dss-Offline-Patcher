@@ -104,7 +104,7 @@ rem too needs exact JSON parsing, which cmd has no built-in way to do.)
 findstr /L /C:"server_url" "%STATEFILE%" | findstr /L /C:"%SERVER%" >nul 2>&1
 if not errorlevel 1 goto :download
 
-echo   ! this computer is enrolled with a different server; moving that identity aside
+echo   * this computer is enrolled with a different server; moving that identity aside
 if "%WASRUNNING%"=="1" net stop "%SERVICE%" >nul 2>&1
 set "ASIDE=%STATE%.previous-%RANDOM%%RANDOM%"
 move /y "%STATE%" "%ASIDE%" >nul
@@ -153,7 +153,7 @@ if not "%ENROLLED%"=="1" goto :afterca
 "%EXE%" same-ca -state-dir "%STATE%" -ca "%CAFILE%" >nul 2>&1
 if errorlevel 11 goto :afterca
 if not errorlevel 10 goto :afterca
-echo   ! the server has a new certificate authority ^(CA^) and this computer trusts the old one: enrolling it again
+echo   * the server has a new certificate authority ^(CA^) and this computer trusts the old one: enrolling it again
 set "ASIDE=%STATE%.previous-%RANDOM%%RANDOM%"
 move /y "%STATE%" "%ASIDE%" >nul
 if errorlevel 1 (
@@ -206,7 +206,8 @@ rem deleting while the Services window is open leaves it "marked for deletion" (
 rem Disabled) and the computer without an agent until a restart. pmagent exits 3 in that case.
 echo ==^> Installing or repairing the Windows service
 "%EXE%" service install -state-dir "%STATE%" >nul
-if errorlevel 3 (
+rem exactly 3 (marked for deletion): a launch failure (e.g. 9009) is just a failed install
+if errorlevel 3 if not errorlevel 4 (
   echo   x the %SERVICE% service is marked for deletion ^(Services shows it as Disabled^): close the
   echo     Services window, Event Viewer and Task Manager, then run this again ^(or restart the computer first^)
   goto :fail
@@ -223,9 +224,24 @@ rem already been started" is itself a nonzero exit code, which would otherwise b
 rem real failure (and trigger the rollback below) on an auto-start race that was never a problem.
 sc query "%SERVICE%" | findstr /C:"RUNNING" >nul 2>&1
 if errorlevel 1 (
-  echo   x the service did not start -- check %STATE%\agent.log and Windows Event Viewer for %SERVICE%
+  echo   x the service did not start
+  call :ServiceProblem
   goto :fail
 )
+rem Security software often stops or disables a new service a few seconds after it starts.
+>nul timeout /t 15 /nobreak
+sc query "%SERVICE%" | findstr /C:"RUNNING" >nul 2>&1
+if errorlevel 1 goto :changedafterstart
+sc qc "%SERVICE%" | findstr /C:"AUTO_START" >nul 2>&1
+if errorlevel 1 goto :changedafterstart
+goto :started
+
+:changedafterstart
+echo   x the service was stopped or changed right after it started
+call :ServiceProblem
+goto :fail
+
+:started
 echo ==^> Done
 sc query "%SERVICE%"
 echo This computer now checks in with %SERVER%. Check it in the console under Endpoints.
@@ -233,7 +249,7 @@ exit /b 0
 
 :fail
 if defined PREVIOUS if "%ENROLLEDNOW%"=="0" (
-  echo   ! enrollment did not complete; restoring the previous identity from %PREVIOUS%
+  echo   * enrollment did not complete; restoring the previous identity from %PREVIOUS%
   sc query "%SERVICE%" 2>nul | findstr /C:"RUNNING" >nul 2>&1
   if not errorlevel 1 net stop "%SERVICE%" >nul 2>&1
   if exist "%STATE%" move /y "%STATE%" "%STATE%.failed-%RANDOM%" >nul
@@ -293,6 +309,19 @@ rem "revocation status unknown" as a hard failure -- fatal on an air-gapped netw
 rem revocation endpoint ever reachable, for a self-signed CA that was never going to have one
 rem anyway. windows.ps1's callback already tolerates exactly this (RevocationStatusUnknown is an
 rem explicitly accepted X509ChainStatus there); this is curl's equivalent concession.
+:ServiceProblem
+rem What Windows itself recorded about the service (who changed it, why it failed): endpoint
+rem security software that blocks unknown services is the usual cause. Events 7000/7009/7023/7024
+rem /7031/7034/7040 name the service by its display name in param1.
+echo   * What Windows reports for the %SERVICE% service:
+sc qc "%SERVICE%"
+sc query "%SERVICE%"
+wevtutil qe System /q:"*[System[(EventID=7000 or EventID=7009 or EventID=7023 or EventID=7024 or EventID=7031 or EventID=7034 or EventID=7040)]] and *[EventData[Data[@Name='param1']='offpatch Endpoint Agent']]" /c:6 /rd:true /f:text
+echo   * If endpoint security ^(antivirus, e.g. Trend Micro Apex One^) blocked or disabled it, ask your security team to allow
+echo     %EXE% ^(and the installers it starts: wusa.exe, msiexec.exe, dism.exe^), the folders %DIR% and %STATE%,
+echo     the service %SERVICE% and connections to %SERVER%. An event 7040 above names the account that changed the service.
+exit /b 0
+
 :CurlRetry
 setlocal EnableDelayedExpansion
 set "URL=%~1"
@@ -312,7 +341,7 @@ for /l %%n in (1,1,5) do (
   )
   if %%n lss 5 (
     set /a WAIT=%%n*2
-    echo   ! download failed ^(attempt %%n/5^), retrying in !WAIT!s ...
+    echo   * download failed ^(attempt %%n/5^), retrying in !WAIT!s ...
     >nul timeout /t !WAIT! /nobreak
   )
 )

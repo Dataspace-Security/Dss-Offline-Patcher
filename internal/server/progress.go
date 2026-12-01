@@ -89,6 +89,14 @@ func (pm *progressMap) put(endpointID string, p heartbeatProgress) {
 	pm.sweepLocked(now)
 }
 
+// drop forgets an endpoint's progress for a deployment (the server told the
+// agent to stop working on it).
+func (pm *progressMap) drop(endpointID, deploymentID string) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	delete(pm.m, progressKey{endpointID, deploymentID})
+}
+
 // sweepLocked drops expired entries, at most every progressSweepEvery (on
 // writes and reads, so entries of agents that went silent do not linger).
 // pm.mu must be held.

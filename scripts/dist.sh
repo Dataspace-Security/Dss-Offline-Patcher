@@ -20,11 +20,29 @@ export CGO_ENABLED=0
 ldflags="-s -w -X offpatch/internal/agent.Version=$AGENT_VERSION -X offpatch/internal/server.Version=$VERSION"
 build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ldflags" -o "$3" "./cmd/$4"; }
 
+# Optional Authenticode signature on the Windows agent, so endpoint security (e.g. Trend Micro
+# Apex One) can trust the publisher instead of a file path; unsigned, a program that runs as
+# SYSTEM, registers a service and starts installers is often blocked. Needs osslsigncode and the
+# company's code-signing certificate (PKCS#12):
+#   SIGN_PFX=/secure/codesign.pfx SIGN_PASS_FILE=/secure/codesign.pass [SIGN_TSA=http://timestamp.example] make dist
+# Without SIGN_PFX the agent is built unsigned, as before.
+sign_exe() {
+  [ -n "${SIGN_PFX:-}" ] || return 0
+  command -v osslsigncode >/dev/null || { echo "SIGN_PFX is set but osslsigncode is not installed" >&2; exit 1; }
+  local args=(sign -pkcs12 "$SIGN_PFX" -n "DSS Patcher agent" -h sha256 -in "$1" -out "$1.signed")
+  [ -z "${SIGN_PASS_FILE:-}" ] || args+=(-readpass "$SIGN_PASS_FILE")
+  [ -z "${SIGN_TSA:-}" ] || args+=(-ts "$SIGN_TSA")
+  osslsigncode "${args[@]}" >/dev/null || { rm -f "$1.signed"; echo "signing $1 failed" >&2; exit 1; }
+  mv "$1.signed" "$1"
+  echo "signed $(basename "$1") with $(basename "$SIGN_PFX")"
+}
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 agents="$work/agent-dist"
 mkdir -p "$agents" dist
 build windows amd64 "$agents/pmagent.exe" pmagent
+sign_exe "$agents/pmagent.exe"
 build linux amd64 "$agents/pmagent-linux-amd64" pmagent
 build linux arm64 "$agents/pmagent-linux-arm64" pmagent
 build darwin arm64 "$agents/pmagent-macos-arm64" pmagent

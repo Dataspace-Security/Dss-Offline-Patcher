@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"io"
 	"math/rand/v2"
 	"sync"
@@ -195,11 +194,8 @@ type heartbeatReply struct {
 func (a *Agent) heartbeatStop(ctx context.Context, p *Progress) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
 	defer cancel()
-	var rep heartbeatReply
+	var rep heartbeatReply // a 204 (nothing to say, and every server before 0.10.19) leaves it empty
 	err := a.do(ctx, "POST", "/api/agent/heartbeat", heartbeatBody{Progress: p}, &rep)
-	if errors.Is(err, io.EOF) {
-		err = nil // 204: nothing to say
-	}
 	if err != nil || !rep.Stop || p == nil {
 		return "", err
 	}

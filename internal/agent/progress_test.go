@@ -469,3 +469,27 @@ func TestServerStopAbortsDownload(t *testing.T) {
 		t.Fatalf("unreachable server must not stop an install: %q", why)
 	}
 }
+
+// A server that drops the connection is a failed heartbeat (logged), not a
+// success; a 204 is a success with nothing to say.
+func TestHeartbeatDroppedConnectionIsAnError(t *testing.T) {
+	var drop atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if drop.Load() {
+			c, _, _ := w.(http.Hijacker).Hijack()
+			c.Close()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	a := testAgent(t, &fakePlat{}, srv)
+	p := &Progress{DeploymentID: "d", PackageID: "p", Stage: stageDownloading, Pct: 1}
+	if why, err := a.heartbeatStop(context.Background(), p); err != nil || why != "" {
+		t.Fatalf("204: %q %v", why, err)
+	}
+	drop.Store(true)
+	if _, err := a.heartbeatStop(context.Background(), p); err == nil {
+		t.Fatal("dropped connection counted as a successful heartbeat")
+	}
+}

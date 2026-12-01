@@ -140,6 +140,7 @@ func httpClient(caFile, certFile, keyFile string) (*http.Client, error) {
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, errors.New("ca_file contains no certificates")
 		}
+		cas := pemCerts(pem)
 		tr.TLSClientConfig.RootCAs = pool
 		tr.TLSClientConfig.InsecureSkipVerify = true
 		tr.TLSClientConfig.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
@@ -158,8 +159,10 @@ func httpClient(caFile, certFile, keyFile string) (*http.Client, error) {
 				return nil
 			}
 			opts.DNSName = ""
-			_, err = cert.Verify(opts)
-			return err
+			if _, err = cert.Verify(opts); err == nil {
+				return nil
+			}
+			return caNotYetValid(cert, pool, cas, opts.CurrentTime, err)
 		}
 	}
 	if certFile != "" {
@@ -544,7 +547,7 @@ func (a *Agent) do(ctx context.Context, method, path string, in, out any) error 
 	if resp.StatusCode/100 != 2 {
 		return apiError(resp)
 	}
-	if out != nil {
+	if out != nil && resp.StatusCode != http.StatusNoContent { // 204: nothing to decode
 		return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
 	}
 	return nil
