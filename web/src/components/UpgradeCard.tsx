@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { api, errMsg } from "../api";
+import { paths } from "../paths";
 import { ErrorBanner, KV, Modal, Mono, Pill, Time } from "./ui";
 
 // One-click server upgrade (super admin). The server only queues the request;
@@ -144,7 +146,8 @@ export default function UpgradeCard() {
       <p className="muted">
         Releases come from <a href={v.repo_url} target="_blank" rel="noreferrer">GitHub</a> and are installed only if their signature verifies with
         the release key built into this server. A verified backup is taken first; users, endpoints, keys, certificates, settings and data are kept,
-        and the previous version is put back if the install fails. Every request is in the audit log.
+        and the previous version is put back if the install fails. Every request is in the audit log.{" "}
+        <Link to={paths.docs("upgrades")}>How console upgrades work →</Link>
       </p>
       {st?.action === "apply" && !!st.checks?.length && <Checklist checks={st.checks} />}
       {v.log && st?.action === "apply" && (

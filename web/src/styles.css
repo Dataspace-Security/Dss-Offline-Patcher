@@ -908,3 +908,45 @@ ul.plain li { padding: 2px 0; }
 .history-timeline { margin: 6px 0 0; padding-left: 18px; }
 .history-timeline li { margin-bottom: 3px; }
 .table-scroll > .table th { position: static; }
+
+/* ---- Docs (built-in product guide, pages/Docs.tsx) ---- */
+.docs-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr) 210px; gap: 28px; align-items: start; }
+.docs-side, .docs-toc { position: sticky; top: 12px; max-height: calc(100vh - 90px); overflow-y: auto; }
+.docs-search { width: 100%; margin-bottom: 12px; }
+.docs-nav { display: flex; flex-direction: column; gap: 2px; }
+.docs-nav-group { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); margin: 4px 8px 6px; }
+.docs-nav a { padding: 6px 10px; border-radius: var(--radius); color: var(--text-2); text-decoration: none; font-size: 13.5px; }
+.docs-nav a:hover { background: var(--surface-2); color: var(--text); }
+.docs-nav a.active { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+.docs-hits { display: flex; flex-direction: column; gap: 8px; }
+.docs-hit { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); text-decoration: none; color: var(--text); font-size: 13px; }
+.docs-hit:hover { border-color: var(--border-hover); }
+.docs-hit .muted { font-size: 12px; line-height: 1.45; }
+.docs-article { max-width: 820px; font-size: 14.5px; line-height: 1.65; color: var(--text); }
+.docs-article h1 { font-size: 28px; margin: 4px 0 10px; }
+.docs-article h2 { font-size: 20px; margin: 30px 0 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; scroll-margin-top: 16px; }
+.docs-article h3 { font-size: 16px; margin: 22px 0 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; scroll-margin-top: 16px; }
+.docs-article p { margin: 0 0 12px; }
+.docs-article .doc-lede { font-size: 16px; color: var(--text-2); }
+.docs-article ul, .docs-article ol { margin: 0 0 14px; padding-left: 22px; }
+.docs-article li { margin: 4px 0; }
+.docs-article li > ul, .docs-article li > ol { margin: 4px 0 0; }
+.docs-article code { background: var(--code-inline-bg); padding: 1px 5px; border-radius: 4px; }
+.docs-article pre.doc-code { background: var(--code-bg); color: var(--code-text); border: 1px solid var(--code-border); border-radius: var(--radius); padding: 12px 14px; overflow-x: auto; }
+.docs-article pre.doc-code code { background: none; padding: 0; color: inherit; }
+.docs-article blockquote { margin: 0 0 14px; padding: 8px 14px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
+.docs-article .table-wrap { overflow-x: auto; margin: 0 0 16px; }
+.docs-article table td, .docs-article table th { vertical-align: top; }
+.docs-legend { margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--divider); font-size: 12.5px; }
+.doc-tag { display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 99px; padding: 1px 8px; border: 1px solid var(--border); line-height: 1.5; vertical-align: middle; }
+.doc-tag-ok { background: var(--green-bg); border-color: var(--green-bd); color: var(--green); }
+.doc-tag-part { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+.doc-tag-no { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+.docs-toc-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
+.docs-toc a { display: block; padding: 4px 0 4px 10px; border-left: 2px solid var(--divider); color: var(--text-3); text-decoration: none; font-size: 12.5px; }
+.docs-toc a:hover { color: var(--text); border-left-color: var(--border-strong); }
+.docs-toc a.docs-toc-sub { padding-left: 20px; }
+@media (max-width: 1200px) { .docs-layout { grid-template-columns: 210px minmax(0, 1fr); } .docs-toc { display: none; } }
+@media (max-width: 800px) { .docs-layout { grid-template-columns: 1fr; } .docs-side { position: static; max-height: none; } }
+.doc-help { font-size: 12px; font-weight: 500; margin-left: 8px; }
+.docs-article .table th { position: static; }

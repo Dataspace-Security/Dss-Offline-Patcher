@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { api, errMsg, saveBlob } from "../api";
 import type { AgentSetup } from "../types";
 import { fmtBytes, useLoad } from "../util";
+import { paths } from "../paths";
+import { useCan } from "../auth";
 import { ErrorBanner, Mono } from "./ui";
 
 type Platform = "windows" | "sim";
@@ -204,6 +206,7 @@ echo Agent removed.`;
  * key(s) and (optionally) a freshly created enrollment token filled in.
  */
 export function AgentSetupGuide({ token, groups, site }: { token?: string; groups?: string[]; site?: string }) {
+  const isSuper = useCan("super_admin"); // the Docs area is the super admin's
   const { data, error } = useLoad(() => api.get<AgentSetup>("/api/agent-setup"), []);
   const [platform, setPlatform] = useState<Platform>("windows");
   // Agents connect to the agent URL the server hands out (https://<server IP>:<port> unless
@@ -381,7 +384,7 @@ sc query offpatch-agent`,
       )}
       {platform === "windows" && canOneLiner && token && (
         <div className="setup-quick">
-          <h3>Install with a double-click (no command line)</h3>
+          <h3>Install with a double-click (no command line) {isSuper && <Link to={paths.docs("endpoints", "enrolling-windows-pcs")} className="doc-help">Guide</Link>}</h3>
           <ol className="steps">
             <li>
               <div className="step-row">
@@ -412,7 +415,8 @@ sc query offpatch-agent`,
             {data?.agent_signing
               ? <> This server signs the agent: once the bank's IT trusts its certificate (above) by Group Policy and in the antivirus, one exception covers every version.</>
               : <> Lasting fix: let this server sign the agent (<Mono>sudo ./install-ubuntu.sh --sign-agent</Mono>) and have the bank's IT trust that publisher once, by Group Policy and in the antivirus.</>}
-            {" "}Send the detection name to support so the vendor can report the false positive.
+            {" "}Send the detection name to support so the vendor can report the false positive.{" "}
+            {isSuper && <Link to={paths.docs("antivirus")}>Antivirus and code signing →</Link>}
           </div>
         </div>
       )}

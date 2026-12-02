@@ -9,7 +9,7 @@ import { Modal, RoleBadge } from "./components/ui";
 import { ThemeSwitcher } from "./components/ThemeSwitcher";
 import { useThemePref } from "./theme";
 import {
-  BrandLogo, BrandMark, IconDeployments, IconEndpoints, IconKey, IconLogout, IconOverview, IconPatches, IconReports, IconSettings,
+  BrandLogo, BrandMark, IconBook, IconDeployments, IconEndpoints, IconKey, IconLogout, IconOverview, IconPatches, IconReports, IconSettings,
 } from "./components/icons";
 import { useLoad } from "./util";
 import Overview from "./pages/Overview";
@@ -35,6 +35,7 @@ import Alerts, { isOpenAlert } from "./pages/Alerts";
 import Reports from "./pages/Reports";
 import ComplianceReport from "./pages/ComplianceReport";
 import ReportProfilePage from "./pages/ReportProfile";
+import DocsPage from "./pages/Docs";
 import { AlertsRefreshContext } from "./alertsContext";
 
 export default function App() {
@@ -148,6 +149,7 @@ function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const settingsHome = isSuper ? paths.server : paths.users;
   const nav = NAV
     .filter((n) => n.label !== "Settings" || isAdmin)
+    .filter((n) => n.label !== "Docs" || isSuper) // the product guide is the vendor's (super admin)
     .map((n) => (n.label === "Settings" ? { ...n, to: settingsHome } : n));
   const [pwBannerHidden, setPwBannerHidden] = useState(() => sessionStorage.getItem(PW_BANNER_KEY) === "1");
   const [changingPw, setChangingPw] = useState(false);
@@ -235,6 +237,8 @@ function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
                 <Route path="/endpoints/add" element={hasRole(me, "user") ? <AgentSetupPage /> : <Navigate to={paths.endpoints} replace />} />
               </Route>
               <Route path="/endpoints/:id" element={<EndpointDetailPage />} />
+              <Route path="/docs" element={isSuper ? <DocsPage /> : <Navigate to="/" replace />} />
+              <Route path="/docs/:page" element={isSuper ? <DocsPage /> : <Navigate to="/" replace />} />
               {/* Exceptions moved to Deployments; the old address keeps working for everyone. */}
               <Route path="/reports/exceptions" element={<Moved to={paths.exceptions} />} />
               <Route element={<ReportsArea />}>
@@ -317,4 +321,5 @@ const NAV: { to: string; label: string; icon: NavIcon; match: (p: string) => boo
   { to: paths.endpoints, label: "Endpoints", icon: IconEndpoints, match: (p) => p.startsWith("/endpoints") },
   { to: paths.reports, label: "Reports", icon: IconReports, match: (p) => p.startsWith("/reports") },
   { to: paths.server, label: "Settings", icon: IconSettings, match: (p) => p.startsWith("/settings") },
+  { to: paths.docs(), label: "Docs", icon: IconBook, match: (p) => p.startsWith("/docs") },
 ];

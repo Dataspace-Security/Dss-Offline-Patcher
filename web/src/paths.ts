@@ -28,6 +28,8 @@ export const paths = {
   endpoints: "/endpoints",
   endpoint: (id: string) => `/endpoints/${enc(id)}`,
   addEndpoints: "/endpoints/add",
+  // Docs (built into the console: works without internet)
+  docs: (page?: string, section?: string) => (page ? `/docs/${page}` : "/docs") + (section ? `#${section}` : ""),
   // Reports
   reports: "/reports",
   /** Auditor report for a period (template sections 1–9) and its signed evidence package. */
