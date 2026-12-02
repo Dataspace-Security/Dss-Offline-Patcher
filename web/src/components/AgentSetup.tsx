@@ -404,6 +404,16 @@ sc query offpatch-agent`,
             and verifies it, enrolls the PC and starts the <Mono>offpatch-agent</Mono> service, as the commands below do. The code contains this
             enrollment token: it works for as many PCs as the token allows, until it expires.
           </div>
+          <div className="banner banner-warn" style={{ marginTop: 8 }}>
+            <b>Antivirus blocks the setup or the agent</b> ("Suspicious File Blocked", "Windows cannot access the specified device,
+            path, or file", or the agent service stops)? Endpoint security flags programs it does not know yet: it is a false
+            positive. Restore the file and add the exceptions in runbook 09 (folders <Mono>C:\Program Files\offpatch\</Mono> and
+            {" "}<Mono>C:\ProgramData\offpatch\</Mono>, service <Mono>offpatch-agent</Mono>, the file's SHA-256 or its publisher).
+            {data?.agent_signing
+              ? <> This server signs the agent: once the bank's IT trusts its certificate (above) by Group Policy and in the antivirus, one exception covers every version.</>
+              : <> Lasting fix: let this server sign the agent (<Mono>sudo ./install-ubuntu.sh --sign-agent</Mono>) and have the bank's IT trust that publisher once, by Group Policy and in the antivirus.</>}
+            {" "}Send the detection name to support so the vendor can report the false positive.
+          </div>
         </div>
       )}
       {platform === "windows" && canOneLiner && (
