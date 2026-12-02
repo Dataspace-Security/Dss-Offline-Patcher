@@ -19,6 +19,11 @@ AGENT_VERSION=${AGENT_VERSION:-$(sed -n 's/^var Version = "\(.*\)"$/\1/p' intern
 export CGO_ENABLED=0
 ldflags="-s -w -X offpatch/internal/agent.Version=$AGENT_VERSION -X offpatch/internal/server.Version=$VERSION"
 build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ldflags" -o "$3" "./cmd/$4"; }
+# The Windows agent keeps its symbol table (no -s -w): a stripped Go program looks packed or
+# obfuscated to antivirus machine-learning engines (Trend Micro TRX.XXPE false positive, RCA
+# 2026-12-02). It costs a few MB.
+winldflags="-X offpatch/internal/agent.Version=$AGENT_VERSION -X offpatch/internal/server.Version=$VERSION"
+build_win_agent() { GOOS=windows GOARCH=$1 go build -trimpath -ldflags "$winldflags" -o "$2" ./cmd/pmagent; }
 
 # Optional Authenticode signature on the Windows agent, so endpoint security (e.g. Trend Micro
 # Apex One) can trust the publisher instead of a file path; unsigned, a program that runs as
@@ -44,7 +49,7 @@ mkdir -p "$agents" dist
 # Publisher, product and version information, manifest and icon in pmagent.exe: without them an
 # unsigned agent looks anonymous to antivirus machine-learning engines (RCA 2026-12-02).
 go run ./scripts/winres -version "$AGENT_VERSION" -dir cmd/pmagent
-build windows amd64 "$agents/pmagent.exe" pmagent
+build_win_agent amd64 "$agents/pmagent.exe"
 rm -f cmd/pmagent/rsrc_windows_*.syso
 sign_exe "$agents/pmagent.exe"
 build linux amd64 "$agents/pmagent-linux-amd64" pmagent
