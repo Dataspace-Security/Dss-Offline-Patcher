@@ -850,3 +850,5 @@ one-shot jobs, must run again within 60 s).
 | Route | Auth | Contract |
 |---|---|---|
 | `GET /api/agent-setup/bootstrap/setup.json` | enrollment token (`X-Enrollment-Token` header or `?token=`), like `windows.ps1` | `{server_url, exe_sha256, keys: [PEM], root?, ca?}` for `pmagent setup` (pmagent.exe started with no arguments). **401** token invalid, used or expired; **404** `pmagent.exe` not staged. The setup reaches it over TLS pinned to the CA fingerprint in its setup code (`DSS1-` + base64url of `<agent URL>\n<CA SHA-256 hex>\n<token>`, made by the console) and refuses a `ca` with another fingerprint. |
+
+Changed: `GET /api/agent-setup` gains `agent_signing`: `{file, publisher, thumbprint (SHA-1), not_after, exe_signed}` when `install-ubuntu.sh --sign-agent` staged this server's agent-signing certificate (`dss-patcher-agent-signing.cer` in agent-dist, downloadable at `GET /api/agent-setup/files/dss-patcher-agent-signing.cer`), else `null`. New CLI: `pmserver agent-signing-key -dir DIR [-name NAME]` (create or show; root), `pmserver sign-agent -dir DIR -in pmagent.exe -out signed.exe` (exit 3: already signed, kept).

@@ -92,6 +92,7 @@ func (s *Server) agentSetup(w http.ResponseWriter, r *http.Request) {
 		"checkin_interval_seconds": s.cfg.CheckinIntervalSeconds,
 		"agent_files":              files,
 		"agent_dist_dir":           s.distDir(),
+		"agent_signing":            s.agentSigning(),
 		"ca_certificate":           caPEM(s),
 		"ca_sha256":                caFingerprint(s),
 		"root_public_key":          root,

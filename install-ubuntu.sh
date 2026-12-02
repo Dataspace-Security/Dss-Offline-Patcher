@@ -100,6 +100,13 @@
 #   --agent-exe FILE                  offer this signed pmagent.exe to the PCs instead of the unsigned
 #                                     build. Refused unless it is exactly this release's pmagent.exe,
 #                                     only signed. Needed again after each upgrade (new version)
+#   --sign-agent                      or let THIS server sign pmagent.exe itself (no purchased
+#                                     certificate, offline, every install and console upgrade): it
+#                                     creates a code-signing-only certificate once ($ETC/codesign, key
+#                                     root only), signs and verifies the agent, and offers the
+#                                     certificate in the console (Agent setup) for the bank's IT to trust
+#                                     on the PCs via Group Policy (runbook 09). Remembered;
+#                                     --no-sign-agent turns it off. A bank-signed --agent-exe wins.
 #
 # Console behind a reverse proxy on this host (optional; role all/server). When another program
 # (Temps, nginx, a load balancer) owns 443 and terminates TLS for the console's name, pmserver also
@@ -137,6 +144,8 @@ CONSOLE_PROXY_PORT_IN="" NO_CONSOLE_PROXY=0   # --console-proxy-port / --no-cons
 NTP_SERVERS_IN="" NO_NTP_SERVER=0 TIMEZONE_IN="" SET_TIME_IN=""   # clock options
 CA_FP_BEFORE="" CA_START_BEFORE=0 CA_REPLACED=0   # a future-dated CA replaced by pmserver at start
 AGENT_EXE_IN="" SIGNED_AGENT=0 WANT_SIGNED=0       # --agent-exe: bank-signed pmagent.exe for the PCs
+SIGN_AGENT_IN="" SERVER_SIGNED=0                   # --sign-agent / --no-sign-agent: this server signs pmagent.exe
+SIGN_THUMB=""                                      # thumbprint of this server's agent-signing certificate
 
 PREFIX=/opt/offpatch                 # binaries
 ETC=/etc/offpatch                    # config, PKI, keys
@@ -149,6 +158,8 @@ ACQ_USER=offpatch-acq                # runs pmctl auto (internet + bundle signin
 XFER_GROUP=offpatch-inbox            # may drop files into the server inbox
 ACQ_REQ_DIR=$ACQ_DATA/requests       # acquisition requests (role all: the server queues them here directly)
 STATE_FILE=$ETC/install.state        # choices remembered for re-runs
+CODESIGN_DIR=$ETC/codesign           # this server's agent-signing key (root only) and certificate (--sign-agent)
+SIGN_CER_NAME=dss-patcher-agent-signing.cer   # the certificate as the console offers it (agent-dist)
 EGRESS_TABLE=offpatch_egress         # nftables table (inet family) of the egress lock
 EGRESS_NFT=/etc/nftables.d/offpatch.nft
 EGRESS_UNIT=/etc/systemd/system/offpatch-egress.service
@@ -228,6 +239,8 @@ while [ $# -gt 0 ]; do
     --egress-lock) EGRESS_LOCK_IN=1 ;;
     --no-mdns) MDNS_IN=0 ;;
     --mdns) MDNS_IN=1 ;;
+    --sign-agent) SIGN_AGENT_IN=1 ;;
+    --no-sign-agent) SIGN_AGENT_IN=0 ;;
     --export-root-key) EXPORT_ROOT_KEY="$2"; shift ;;
     --uninstall) UNINSTALL=1 ;;
     --purge) PURGE=1 ;;
@@ -265,6 +278,7 @@ fi
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo $0 $*"
 EGRESS_LOCK=${EGRESS_LOCK_IN:-$(state_get EGRESS_LOCK)}; EGRESS_LOCK=${EGRESS_LOCK:-1}
 MDNS=${MDNS_IN:-$(state_get MDNS)}; MDNS=${MDNS:-1}
+SIGN_AGENT=${SIGN_AGENT_IN:-$(state_get SIGN_AGENT)}; SIGN_AGENT=${SIGN_AGENT:-0}
 
 # Values end up in JSON, systemd units and ufw rules: accept plain paths / numbers / CIDRs only.
 safe_path() { [[ "$1" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$2 must be an absolute path of letters, digits, . _ - / (got: $1)"; }
@@ -335,6 +349,9 @@ if [ -n "$AGENT_EXE_IN" ]; then
   safe_path "$AGENT_EXE_IN" --agent-exe
   [ -f "$AGENT_EXE_IN" ] && [ ! -L "$AGENT_EXE_IN" ] || die "--agent-exe: $AGENT_EXE_IN is not a regular file"
   [ "$ROLE" = all ] || [ "$ROLE" = server ] || die "--agent-exe is for --role all or server (the server offers the agent to the PCs)"
+fi
+if [ "$SIGN_AGENT_IN" = 1 ]; then
+  [ "$ROLE" = all ] || [ "$ROLE" = server ] || die "--sign-agent is for --role all or server (the server offers the agent to the PCs)"
 fi
 # Clock options (values end up in timesyncd/chrony files: host names and addresses only).
 [ -z "$NTP_SERVERS_IN" ] || [ $NO_NTP_SERVER = 0 ] || die "--ntp-server and --no-ntp-server exclude each other"
@@ -985,6 +1002,9 @@ if [ $STATUS = 1 ]; then
   if [ $HAVE_SYSTEMD = 1 ] && [ -f /etc/systemd/system/offpatch-upgrade.path ]; then
     echo "console upgrade:   $(systemctl is-active offpatch-upgrade.path 2>/dev/null || true) (offpatch-upgrade.path; log $UPGRADE_STATE/upgrade.log)"
   fi
+  if [ "$(state_get SIGN_AGENT)" = 1 ] && [ -x "$PREFIX/bin/pmserver" ] && [ -f "$CODESIGN_DIR/agent-signing.key" ]; then
+    echo "agent signing:     by this server ($("$PREFIX/bin/pmserver" agent-signing-key -dir "$CODESIGN_DIR" 2>/dev/null | awk -F': *' '/^publisher:|^thumbprint:|^valid until:/{printf "%s%s", s, $2; s=", "}'))"
+  fi
   if [ $HAVE_SYSTEMD = 1 ] && [ -f /etc/systemd/system/offpatch-acquire-requests.path ]; then
     echo "request watcher:   $(systemctl is-active offpatch-acquire-requests.path 2>/dev/null || true) (offpatch-acquire-requests.path)"
   fi
@@ -1053,7 +1073,7 @@ fi
 # ---------------------------------------------------------------- uninstall
 list_secrets() {
   local f
-  for f in "$ETC"/keys/*.key "$ETC/pki/ca.key" "$ETC/pki/server.key" "$PUBLIC_DIR/key.pem" "$DEFAULT_CF_CREDS" "$SRV_DATA/audit-signing.key" "$AGENT_STATE"/*; do
+  for f in "$ETC"/keys/*.key "$ETC/pki/ca.key" "$ETC/pki/server.key" "$CODESIGN_DIR/agent-signing.key" "$PUBLIC_DIR/key.pem" "$DEFAULT_CF_CREDS" "$SRV_DATA/audit-signing.key" "$AGENT_STATE"/*; do
     [ -e "$f" ] && warn "  still on disk: $f"
   done
   return 0
@@ -2412,10 +2432,35 @@ PY
     cp -f "$SRV_DATA/agent-dist/pmagent.exe" "$STAGE/agent-dist/pmagent.exe"
     SIGNED_AGENT=1
     ok "Windows agent for the PCs: keeping the bank-signed copy"
-  elif [ "$WANT_SIGNED" = 1 ]; then
+  elif [ "$WANT_SIGNED" = 1 ] && [ "$SIGN_AGENT" != 1 ]; then
     banner "The PCs used to get a bank-signed pmagent.exe; this release ($AGENT_VER) is offered UNSIGNED, so endpoint" \
            "security may block it. Download pmagent.exe from the console (Agent setup), sign it (runbook 09) and run" \
-           "this again with --agent-exe FILE."
+           "this again with --agent-exe FILE (or let this server sign it: --sign-agent)."
+  fi
+  # --sign-agent: this server signs pmagent.exe with its own code-signing-only certificate (created
+  # once; the key stays with root, the running pmserver never reads it). The result is verified with
+  # that certificate and proven to be exactly the built program before it is offered.
+  if [ "$SIGN_AGENT" = 1 ] && [ $SIGNED_AGENT = 0 ]; then
+    if [ ! -f "$CODESIGN_DIR/agent-signing.key" ]; then
+      sign_name="DSS Patcher Agent ($(cfg_get server_name 2>/dev/null || true))"
+      [ "$sign_name" != "DSS Patcher Agent ()" ] || sign_name="DSS Patcher Agent ($(hostname -f 2>/dev/null || hostname))"
+      "$STAGE/pmserver" agent-signing-key -dir "$CODESIGN_DIR" -name "$sign_name" >/dev/null \
+        || die "could not create the agent-signing certificate in $CODESIGN_DIR"
+      ok "created this server's agent-signing certificate ($CODESIGN_DIR; the bank's IT trusts it on the PCs: runbook 09)"
+    fi
+    chown -R root:root "$CODESIGN_DIR"; chmod 0700 "$CODESIGN_DIR"; chmod 0600 "$CODESIGN_DIR/agent-signing.key"
+    rc=0
+    out=$("$STAGE/pmserver" sign-agent -dir "$CODESIGN_DIR" -in "$STAGE/agent-dist/pmagent.exe" -out "$STAGE/pmagent-signed.exe" 2>&1) || rc=$?
+    case $rc in
+      0) mv -f "$STAGE/pmagent-signed.exe" "$STAGE/agent-dist/pmagent.exe"; SERVER_SIGNED=1
+         ok "Windows agent for the PCs: ${out}" ;;
+      3) ok "Windows agent for the PCs: ${out}" ;;   # already signed (vendor): kept
+      *) die "signing pmagent.exe failed: $out" ;;
+    esac
+    install -m 0644 "$CODESIGN_DIR/agent-signing.cer" "$STAGE/agent-dist/$SIGN_CER_NAME"
+    SIGN_THUMB=$("$STAGE/pmserver" agent-signing-key -dir "$CODESIGN_DIR" | awk '/^thumbprint:/{print $2}')
+  elif [ "$SIGN_AGENT" != 1 ]; then
+    as_user "$SVC_USER" rm -f -- "$SRV_DATA/agent-dist/$SIGN_CER_NAME"   # --no-sign-agent: no longer offered
   fi
   chmod 0644 "$STAGE/agent-dist/"*
   as_user "$SVC_USER" cp -f --remove-destination "$STAGE/agent-dist/"* "$SRV_DATA/agent-dist/" \
@@ -2894,6 +2939,7 @@ CONSOLE_PROXY_PORT=$( [ $IS_SERVER = 1 ] && echo "$CONSOLE_PROXY_PORT" || state_
 NTP_SERVERS=$NTP_SERVERS
 SIGNED_AGENT=$SIGNED_AGENT
 SIGNED_AGENT_WANTED=$WANT_SIGNED
+SIGN_AGENT=$SIGN_AGENT
 EOF
 chmod 0644 "$STATE_FILE"
 
@@ -3020,6 +3066,15 @@ if [ "$ROLE" = acquisition ]; then
   Public key:     carry $ETC/keys/bundle.pub (public only) to the server: --role server --pubkey bundle.pub
   Root key:       NOT created here. On an offline machine: pmctl keygen -out root; keep root.key offline,
                   carry root.pub to the server (--root-pubkey) and agents (runbook 02 A2)
+EOF
+fi
+if [ $SERVER_SIGNED = 1 ] || { [ "$SIGN_AGENT" = 1 ] && [ -n "$SIGN_THUMB" ]; }; then
+  cat <<EOF
+  Agent signing:  pmagent.exe is signed by this server (certificate thumbprint $SIGN_THUMB).
+                  Once, the bank's IT makes the PCs trust it: console -> Agent setup -> download
+                  $SIGN_CER_NAME, then Group Policy (Trusted Root Certification Authorities AND
+                  Trusted Publishers), and trust that publisher in the antivirus (runbook 09).
+                  PCs installed before: re-run the enrollment command (or the double-click setup).
 EOF
 fi
 cat <<EOF

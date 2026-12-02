@@ -108,6 +108,18 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "agent-signing-key":
+			if err := agentSigningKeyCmd(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+			return
+		case "sign-agent":
+			if err := signAgentCmd(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+			return
 		case "upgrade-helper":
 			if err := upgradeHelperCmd(os.Args[2:]); err != nil {
 				fmt.Fprintln(os.Stderr, "error:", err)

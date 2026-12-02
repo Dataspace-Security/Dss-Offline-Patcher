@@ -193,6 +193,65 @@ with `--agent-exe` again (it reminds you loudly until you do). The vendor's rele
 be signed (`make dist` with `SIGN_PFX`, see `scripts/dist.sh`); then the bank trusts the vendor
 instead and nothing needs signing on site.
 
+### Signing by the DSS Patcher server itself (automatic, offline, no purchased certificate)
+
+Simpler than the steps above when the bank has no code-signing template or does not want to sign
+every release by hand: the server signs `pmagent.exe` itself at every install and every upgrade
+(also from the console).
+
+1. Turn it on once (remembered by later runs and by console upgrades):
+
+   ```bash
+   sudo ./install-ubuntu.sh --backup-keep 3 --sign-agent
+   ```
+
+   The first run creates the server's **agent-signing certificate**: RSA 3072, self-signed, valid
+   10 years, usable **only for code signing** (it cannot vouch for websites, even when trusted as a
+   root). Key in `/etc/offpatch/codesign/agent-signing.key` (root only; the running pmserver never
+   reads it). Each run signs the agent, verifies the signature with that certificate and proves the
+   signed file is exactly the built program, and shows the thumbprint. A `pmagent.exe` that is
+   already signed (vendor) is kept; a bank-signed `--agent-exe` takes precedence.
+2. Console → Endpoints → **Agent setup** (Windows) shows "pmagent.exe is signed by this server" with the
+   thumbprint; **Download the certificate** (`dss-patcher-agent-signing.cer`).
+3. The bank's IT makes the PCs trust it **once**, by Group Policy (Group Policy Management → the
+   policy for the PCs → Computer Configuration → Policies → Windows Settings → Security Settings →
+   Public Key Policies), importing the `.cer` into **both**:
+   - **Trusted Root Certification Authorities** (the certificate is its own root), and
+   - **Trusted Publishers** (software from this publisher is trusted).
+
+   PCs outside the domain, as an administrator:
+
+   ```bat
+   certutil -addstore -f Root dss-patcher-agent-signing.cer
+   certutil -addstore -f TrustedPublisher dss-patcher-agent-signing.cer
+   ```
+4. In the endpoint security console (e.g. Trend Micro Apex One), trust programs signed by this
+   certificate (by its thumbprint or the exported certificate). One exception covers every future
+   agent version.
+5. On PCs installed before, run the console's enrollment command (or the double-click setup) once:
+   it installs the signed agent and repairs the service. New PCs get it signed from the start.
+6. Check on a PC (PowerShell):
+
+   ```powershell
+   Get-AuthenticodeSignature "C:\Program Files\offpatch\pmagent.exe" | Format-List Status, SignerCertificate
+   ```
+
+   `Status` must be **Valid** and the certificate's thumbprint the one the console shows.
+   `UnknownError` / "A certificate chain processed, but terminated in a root certificate which is not
+   trusted" means step 3 has not reached that PC yet.
+
+Notes:
+- The signature carries no timestamp (no time-stamping service offline): it is valid while the
+  certificate is (10 years). A new certificate (e.g. a rebuilt server) must be deployed again (step 3).
+- Back up `/etc/offpatch/codesign` with the other server keys (it is root-only, so the
+  scheduled backup run as the `offpatch` account does not include it). Keep it as protected as the
+  CA key: a program signed with it is trusted by every PC that trusts the certificate. The server
+  can already install any approved software on those PCs, so signing adds little it could not do.
+- Agent versions shipped as `kind: agent` bundles (runbook 08) are installed exactly as built (their
+  SHA-256 is fixed in the signed bundle); sign that binary before `pmctl build`, or upgrade agents by
+  re-running the enrollment command, which takes the server-signed copy.
+- Turn it off with `--no-sign-agent` (the certificate stays in `/etc/offpatch/codesign`).
+
 ## Onboarding — mass rollout
 
 1. **One token per site and group set**, `max_uses` slightly above the machine count, short expiry:

@@ -282,6 +282,14 @@ sc query offpatch-agent`,
   const downloadKeys = () => {
     keys.forEach((k, i) => saveBlob(new Blob([k.public_key], { type: "application/x-pem-file" }), keyFile(i)));
   };
+  const downloadSigningCert = async (name: string) => {
+    setDlError(null);
+    try {
+      saveBlob(await api.blob(`/api/agent-setup/files/${encodeURIComponent(name)}`), name);
+    } catch (e) {
+      setDlError(errMsg(e));
+    }
+  };
   const downloadSetup = async () => {
     setDlError(null);
     try {
@@ -362,6 +370,15 @@ sc query offpatch-agent`,
         </div>
       )}
 
+      {platform === "windows" && data?.agent_signing && (
+        <div className={`banner ${data.agent_signing.exe_signed ? "banner-info" : "banner-warn"}`}>
+          {data.agent_signing.exe_signed
+            ? <><b>pmagent.exe is signed by this server</b> ({data.agent_signing.publisher}, thumbprint <Mono>{data.agent_signing.thumbprint}</Mono>, valid until {data.agent_signing.not_after.slice(0, 10)}).</>
+            : <><b>This server has a signing certificate, but the offered pmagent.exe is not signed by it</b> (re-run install-ubuntu.sh).</>}
+          {" "}PCs and antivirus trust it once the bank's IT deploys this certificate by Group Policy to <i>Trusted Root Certification Authorities</i> and <i>Trusted Publishers</i> (runbook 09).{" "}
+          <button className="btn btn-sm" onClick={() => void downloadSigningCert(data.agent_signing!.file)}>Download the certificate</button>
+        </div>
+      )}
       {platform === "windows" && canOneLiner && token && (
         <div className="setup-quick">
           <h3>Install with a double-click (no command line)</h3>
