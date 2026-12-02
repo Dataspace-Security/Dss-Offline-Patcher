@@ -9,4 +9,6 @@ agent-state/
 /pmctl
 /pmagent
 *.exe
+# Windows resources of pmagent.exe, generated for each build (scripts/winres)
+cmd/pmagent/rsrc_windows_*.syso
 web/tsconfig.tsbuildinfo

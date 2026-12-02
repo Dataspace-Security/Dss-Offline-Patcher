@@ -12,7 +12,8 @@ build:
 
 # Windows binaries for the agent (endpoints) and the acquisition tool.
 windows:
-	GOOS=windows GOARCH=amd64 go build -o bin/windows/pmagent.exe ./cmd/pmagent
+	go run ./scripts/winres -version "$$(sed -n 's/^var Version = "\(.*\)"$$/\1/p' internal/agent/agent.go | head -n 1)" -dir cmd/pmagent
+	GOOS=windows GOARCH=amd64 go build -o bin/windows/pmagent.exe ./cmd/pmagent; s=$$?; rm -f cmd/pmagent/rsrc_windows_*.syso; exit $$s
 	GOOS=windows GOARCH=amd64 go build -o bin/windows/pmctl.exe ./cmd/pmctl
 	GOOS=windows GOARCH=amd64 go build -o bin/windows/pmserver.exe ./cmd/pmserver
 

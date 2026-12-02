@@ -2382,10 +2382,18 @@ PY
     compgen -G "$SRC/bin/agent-dist/*" >/dev/null || die "bin/agent-dist missing from the release folder"
     cp -f "$SRC/bin/agent-dist/"* "$STAGE/agent-dist/"
   else
+    # Publisher, product and version information, manifest and icon in pmagent.exe (antivirus
+    # engines score an anonymous unsigned program as suspicious). Needs the generator's Go modules;
+    # without them the agent is built as before, with a warning.
+    ( cd "$SRC" && $GO run ./scripts/winres -version "$AGENT_VER" -dir cmd/pmagent >/dev/null ) \
+      || warn "pmagent.exe is built without publisher/version information (scripts/winres failed): antivirus software may flag it; prefer the release tarball"
+    rc=0
     ( cd "$SRC" && for t in windows/amd64:pmagent.exe linux/amd64:pmagent-linux-amd64 linux/arm64:pmagent-linux-arm64 darwin/arm64:pmagent-macos-arm64; do
         os=${t%%/*}; rest=${t#*/}; arch=${rest%%:*}; name=${rest#*:}
         GOOS=$os GOARCH=$arch $GO build -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/agent-dist/$name" ./cmd/pmagent || exit 1
-      done ) || die "could not build the agent binaries"
+      done ) || rc=$?
+    rm -f "$SRC"/cmd/pmagent/rsrc_windows_*.syso
+    [ $rc = 0 ] || die "could not build the agent binaries"
   fi
   # Once the bank has signed pmagent.exe (--agent-exe), every later run keeps offering a signed copy
   # or says loudly that it cannot (a new release needs signing again).

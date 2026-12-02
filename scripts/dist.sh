@@ -38,10 +38,14 @@ sign_exe() {
 }
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; rm -f cmd/pmagent/rsrc_windows_*.syso' EXIT
 agents="$work/agent-dist"
 mkdir -p "$agents" dist
+# Publisher, product and version information, manifest and icon in pmagent.exe: without them an
+# unsigned agent looks anonymous to antivirus machine-learning engines (RCA 2026-12-02).
+go run ./scripts/winres -version "$AGENT_VERSION" -dir cmd/pmagent
 build windows amd64 "$agents/pmagent.exe" pmagent
+rm -f cmd/pmagent/rsrc_windows_*.syso
 sign_exe "$agents/pmagent.exe"
 build linux amd64 "$agents/pmagent-linux-amd64" pmagent
 build linux arm64 "$agents/pmagent-linux-arm64" pmagent

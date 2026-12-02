@@ -144,6 +144,17 @@ Ask the security team to allow, before the rollout:
 
 Then run the enrollment command again on the affected PCs: it repairs the service in place.
 
+Antivirus that **quarantines or deletes** `pmagent.exe` itself (a machine-learning or reputation
+detection, e.g. Trend Micro `TROJ.Win32.TRX.*`) treats an unsigned, never-seen program as suspicious.
+Check the quarantined file's SHA-256 against the server's copy (console → Settings → Agent versions),
+add the exceptions above (for machine-learning detections: the file's SHA-256, or better the signing
+certificate), restore it, and sign the agent (next section) so trust follows the publisher instead
+of each build. `pmagent.exe` from releases after 0.10.25 carries publisher and version information
+(Company "Dataspace Security", Product "DSS Patcher", Description "DSS Patcher Agent") and the DSS
+Patcher icon, visible in Explorer → Properties → Details and in antivirus consoles. Prefer the release
+tarball over building on the server: every release file is the same everywhere, so its hash and
+reputation are known.
+
 ### Signing the agent on-premises with the bank's own certificate (optional, recommended)
 
 A path exception trusts whatever sits at that path; endpoint security can instead trust the
