@@ -212,6 +212,12 @@ export function MfaSetupFlow({ account, onFinished, onCancel }: { account: strin
         // The pending key expired (15 min) or was never started: begin again with a new key.
         setEnroll(null);
         setError(`${errMsg(e)}. Press Try again for a new key, then scan it again.`);
+      } else if (e instanceof ApiError && /wrong or expired code/i.test(e.message) && !clockMessage(e.message)) {
+        // Not a clock problem (that has its own message): almost always an entry from an
+        // earlier set-up in the authenticator app, or a mistyped key.
+        setError("That code does not match the key on this screen. In the authenticator app, delete any earlier DSS Patcher entries, " +
+          "scan this QR code again (or type the key and choose Time-based), then enter the newest code. The phone's date and time must be set automatically. " +
+          "After 3 wrong codes you sign in again with your password (this key stays the same for 15 minutes).");
       } else {
         setError(codeError(e));
       }

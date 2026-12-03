@@ -354,3 +354,36 @@ func TestDeleteLocalUser(t *testing.T) {
 		t.Fatalf("super admin deletes another super admin: %v", err)
 	}
 }
+
+// Opening the set-up screen again (reload, or signing in again after wrong
+// codes) shows the same key while it has at least 5 of its 15 minutes left,
+// so the entry the authenticator app already scanned keeps working.
+func TestMFAEnrollStartReusesPendingKey(t *testing.T) {
+	s, now := mfaStore(t)
+	ctx := context.Background()
+	mkUser(t, s, byAdmin, "rita@bank.example", RoleUser)
+	first, err := s.MFAEnrollStart(ctx, "rita@bank.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(9 * time.Minute)
+	again, _ := s.MFAEnrollStart(ctx, "rita@bank.example")
+	if again.SecretBase32 != first.SecretBase32 {
+		t.Fatal("a new key was made while the scanned one was still valid")
+	}
+	// The code from the app that scanned the first QR is accepted.
+	sec, _ := totp.DecodeSecret(first.SecretBase32)
+	*now = now.Add(time.Minute)
+	l, _ := s.LoginPassword(ctx, "rita@bank.example", pw, time.Hour)
+	if _, err := s.MFAEnrollConfirm(ctx, "rita@bank.example", totp.Code(sec, *now), l.Token); err != nil {
+		t.Fatalf("code from the first QR refused: %v", err)
+	}
+	// Near the end of its life a key is replaced.
+	mkUser(t, s, byAdmin, "sam@bank.example", RoleUser)
+	a, _ := s.MFAEnrollStart(ctx, "sam@bank.example")
+	*now = now.Add(11 * time.Minute)
+	b, _ := s.MFAEnrollStart(ctx, "sam@bank.example")
+	if a.SecretBase32 == b.SecretBase32 {
+		t.Fatal("a key with under 5 minutes left was handed out again")
+	}
+}

@@ -155,6 +155,20 @@ func (s *Store) MFAEnrollStart(ctx context.Context, email string) (MFAEnrollment
 	} else if ok {
 		return MFAEnrollment{}, Errf(ErrConflict, "an authenticator is already enrolled; ask an administrator to reset MFA to enrol a new one")
 	}
+	// Opening the set-up screen again (a reload, or signing in again after
+	// wrong codes) shows the key the authenticator app may already have
+	// scanned: a new key each time left people typing codes from an old
+	// entry ("That code is not right" for ever). A key is reused while at
+	// least 5 of its 15 minutes remain.
+	var pend, pendAt string
+	if err := s.db.QueryRowContext(ctx, `SELECT pending_enc, pending_at FROM mfa WHERE email=? AND enrolled_at=''`, email).Scan(&pend, &pendAt); err == nil &&
+		pend != "" && s.Now().Sub(parseTime(pendAt)) < mfaPendingFor-5*time.Minute {
+		if secret, err := s.openSecret(email, pend); err == nil {
+			s.Audit(ctx, Ev{Actor: "user:" + email, Action: "user.mfa_enrollment_resumed", ObjectType: "user", ObjectID: email})
+			b32 := totp.EncodeSecret(secret)
+			return MFAEnrollment{SecretBase32: b32, OTPAuthURI: totp.URI(MFAIssuer, email, b32)}, nil
+		}
+	}
 	secret, err := totp.NewSecret()
 	if err != nil {
 		return MFAEnrollment{}, err
