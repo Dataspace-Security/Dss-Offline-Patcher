@@ -2410,10 +2410,7 @@ PY
     rc=0
     ( cd "$SRC" && for t in windows/amd64:pmagent.exe linux/amd64:pmagent-linux-amd64 linux/arm64:pmagent-linux-arm64 darwin/arm64:pmagent-macos-arm64; do
         os=${t%%/*}; rest=${t#*/}; arch=${rest%%:*}; name=${rest#*:}
-        # The Windows agent keeps its symbol table: stripped Go programs look packed to antivirus
-        # machine-learning engines (Trend Micro TRX.XXPE false positive).
-        strip="-s -w"; [ "$os" = windows ] && strip=""
-        GOOS=$os GOARCH=$arch $GO build -ldflags "$strip -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/agent-dist/$name" ./cmd/pmagent || exit 1
+        GOOS=$os GOARCH=$arch $GO build -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/agent-dist/$name" ./cmd/pmagent || exit 1
       done ) || rc=$?
     rm -f "$SRC"/cmd/pmagent/rsrc_windows_*.syso
     [ $rc = 0 ] || die "could not build the agent binaries"
