@@ -83,6 +83,7 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
+      actions: read                      # see whether another branch's run is already reviewing this commit
     outputs:
       reviewed: ${{ steps.review.outputs.reviewed }}
     steps:
@@ -138,6 +139,7 @@ jobs:
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           REVIEW_REPO_TOKEN: ${{ steps.app.outputs.token }}
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}   # read-only; hidden from the reviewer process
           BOT_HANDLE: ${{ vars.CLAUDE_BOT_HANDLE || '@claude-review' }}
           REVIEW_MODE: ${{ inputs.mode || 'INCREMENTAL' }}
           INCREMENTAL_BUDGET_CENTS: ${{ vars.CLAUDE_REVIEW_INCREMENTAL_BUDGET_CENTS || '1000' }}
