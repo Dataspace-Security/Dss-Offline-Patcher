@@ -27,6 +27,8 @@ It matters which one a PC is hitting, because the exception that clears one does
 
 A PC can hit both in turn. Clearing the download block only to have the file vanish during install is the normal second act, not a new fault.
 
+Where a bank's policy does not allow website exceptions at all, address the cause instead: give the console a name the bank owns and a certificate its PCs already trust, so the download no longer comes from an unknown site. See [The console's address and certificate](/docs/dss-patcher/console-address/).
+
 ## Get a PC working again [x]
 
 1. Confirm the file is the real agent. Compare the SHA-256 of the quarantined file with the copy on the server (Endpoints → Add endpoints) or the one in the release notes.
