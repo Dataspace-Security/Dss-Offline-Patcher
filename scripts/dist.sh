@@ -78,8 +78,8 @@ for arch in amd64 arm64; do
   for c in pmserver pmctl; do build linux "$arch" "$root/bin/linux-$arch/$c" "$c"; done
   build_agent linux "$arch" "$root/bin/linux-$arch/pmagent" # same bytes as agent-dist/pmagent-linux-$arch
   cp "$agents"/* "$root/bin/agent-dist/"
-  cp install-ubuntu.sh README.md "$root/"
-  chmod 0755 "$root/install-ubuntu.sh" "$root/bin/linux-$arch"/*
+  cp install-ubuntu.sh README.md scripts/get-release.sh "$root/"
+  chmod 0755 "$root/install-ubuntu.sh" "$root/get-release.sh" "$root/bin/linux-$arch"/*
   echo "$VERSION" > "$root/VERSION"
   echo "$AGENT_VERSION" > "$root/AGENT_VERSION"
   ( cd "$root" && find bin install-ubuntu.sh VERSION AGENT_VERSION -type f | sort | xargs sha256sum > SHA256SUMS )

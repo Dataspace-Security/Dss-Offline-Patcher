@@ -14,12 +14,20 @@ Product workflow: [docs/00-product-workflow.md](docs/00-product-workflow.md) · 
 
 ## Install (production, one command)
 
-Build the release once (`make dist`, needs Go and Node) and check the tarball against `offpatch-<version>.SHA256SUMS`. On **one Ubuntu server** (22.04 / 24.04 / 26.04, amd64 or arm64) with internet access for the downloader:
+On **one Ubuntu server** (22.04 / 24.04 / 26.04, amd64 or arm64) with internet access for the downloader:
 
 ```bash
-tar xzf offpatch-<version>-linux-amd64.tar.gz && cd offpatch-<version>-linux-amd64
+curl -fsSLO https://raw.githubusercontent.com/Dataspace-Security/Dss-Offline-Patcher/main/scripts/get-release.sh && bash get-release.sh
+```
+
+That downloads the current release, **checks its Ed25519 signature against the release key built into the script** and every file against the signed checksums, unpacks it, and prints the install command — it installs nothing itself, so you can read `install-ubuntu.sh` first. It refuses to go on if a file has been altered. Then:
+
+```bash
+cd offpatch-<version>/offpatch-<version>-linux-amd64
 sudo ./install-ubuntu.sh
 ```
+
+Air-gapped, or you would rather not run a script from the internet: download the four assets of a [release](https://github.com/Dataspace-Security/Dss-Offline-Patcher/releases) onto media, carry them in, and verify them there with `get-release.sh -C /media/usb` (no network; the script is in every release folder and in the repository under `scripts/`). Or do it by hand — `sha256sum -c offpatch-<version>.SHA256SUMS`, and the signature with `openssl pkeyutl -verify -pubin -inkey <release key>.pem -rawin -in offpatch-<version>.SHA256SUMS -sigfile <the .sig, base64-decoded>`. Building the release yourself (`make dist`, needs Go and Node) also still works.
 
 No arguments = `--role all`, the single-server production install. It installs and starts:
 
@@ -39,7 +47,7 @@ Then, in the console (the summary prints the URL with the real IP):
 
 1. Sign in and change the password.
 2. **Settings → Users**: create the bank's Admin.
-3. **Endpoints → Create enrollment token** → run the PowerShell line on each PC (Windows PowerShell as Administrator). PCs need **TCP 8443 to the server's IP**; nothing connects to the PCs. The line pins the server's CA by SHA-256 fingerprint, downloads and verifies `pmagent.exe`, enrolls the PC and starts the `offpatch-agent` service. Use *max uses* for several PCs. Re-running it with a new token repairs the install.
+3. **Endpoints → Add endpoints**: create an enrollment token right there, then paste the one line it shows on each machine — PowerShell or Command Prompt as Administrator on Windows, `sudo` on Linux. Endpoints need **TCP 8443 to the server's IP**; nothing connects to them. The line pins the server's CA by SHA-256 fingerprint, downloads and verifies the agent, enrols the machine and starts the `offpatch-agent` service. Set *Machines* above 1 to enrol several with one line. Re-running it with a new token repairs the install. Windows PCs can also be done by double-click (`DSS-Patcher-Agent-Setup.exe` plus the setup code file).
 4. **Patches → Needed → Import**, **Catalog → Approve**, **Patch this** (the creator plus one other person approves).
 
 First-install options: `--hosts "pm.bank.local,10.20.0.5"` (names and IPs for the certificate), `--port`, `--allow-from CIDR`, `--audit-dir /mnt/worm/offpatch` (off-box / WORM audit export; it warns when it is on the data filesystem), `--backup-dir`, `--backup-keep`, `--root-pubkey`, `--with-agent` (also enroll this server as an endpoint). From a release tarball nothing is downloaded or compiled. From a repository checkout it builds from source and installs Go (SHA-256 verified) if needed.
