@@ -20,6 +20,26 @@ export CGO_ENABLED=0
 ldflags="-s -w -X offpatch/internal/agent.Version=$AGENT_VERSION -X offpatch/internal/server.Version=$VERSION"
 build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ldflags" -o "$3" "./cmd/$4"; }
 
+# The agent is built differently from the server and pmctl: its bytes must not
+# change unless the agent itself does.
+#
+# Antivirus reputation is per file. An endpoint agent that is a brand-new,
+# unknown file at every release never builds any standing, and any exception a
+# bank added by hash (which is how Trend Micro's machine-learning detections
+# are excepted at all -- there is no path exception for them) stops matching
+# the moment we publish again. Yet nothing about the agent had changed between
+# 0.10.31 and 0.10.32: what changed its bytes was the commit it was built
+# from. Go stamps vcs.revision, vcs.time and vcs.modified into every binary,
+# so every commit produced a different pmagent.exe. -buildvcs=false keeps them
+# out, and the agent's ldflags carry AGENT_VERSION alone -- not the server's
+# VERSION, which the agent does not even link.
+#
+# What is left is the source, the dependencies and the Go toolchain, and
+# go.mod pins the toolchain. So the same agent version now builds the same
+# bytes, and the hash changes only when the agent really is a new program.
+agent_ldflags="-s -w -X offpatch/internal/agent.Version=$AGENT_VERSION"
+build_agent() { GOOS=$1 GOARCH=$2 go build -trimpath -buildvcs=false -ldflags "$agent_ldflags" -o "$3" ./cmd/pmagent; }
+
 # Optional Authenticode signature on the Windows agent, so endpoint security (e.g. Trend Micro
 # Apex One) can trust the publisher instead of a file path; unsigned, a program that runs as
 # SYSTEM, registers a service and starts installers is often blocked. Needs osslsigncode and the
@@ -44,18 +64,19 @@ mkdir -p "$agents" dist
 # Publisher, product and version information, manifest and icon in pmagent.exe: without them an
 # unsigned agent looks anonymous to antivirus machine-learning engines (RCA 2026-12-02).
 go run ./scripts/winres -version "$AGENT_VERSION" -dir cmd/pmagent
-build windows amd64 "$agents/pmagent.exe" pmagent
+build_agent windows amd64 "$agents/pmagent.exe"
 rm -f cmd/pmagent/rsrc_windows_*.syso
 sign_exe "$agents/pmagent.exe"
-build linux amd64 "$agents/pmagent-linux-amd64" pmagent
-build linux arm64 "$agents/pmagent-linux-arm64" pmagent
-build darwin arm64 "$agents/pmagent-macos-arm64" pmagent
+build_agent linux amd64 "$agents/pmagent-linux-amd64"
+build_agent linux arm64 "$agents/pmagent-linux-arm64"
+build_agent darwin arm64 "$agents/pmagent-macos-arm64"
 
 for arch in amd64 arm64; do
   name="offpatch-$VERSION-linux-$arch"
   root="$work/$name"
   mkdir -p "$root/bin/linux-$arch" "$root/bin/agent-dist"
-  for c in pmserver pmctl pmagent; do build linux "$arch" "$root/bin/linux-$arch/$c" "$c"; done
+  for c in pmserver pmctl; do build linux "$arch" "$root/bin/linux-$arch/$c" "$c"; done
+  build_agent linux "$arch" "$root/bin/linux-$arch/pmagent" # same bytes as agent-dist/pmagent-linux-$arch
   cp "$agents"/* "$root/bin/agent-dist/"
   cp install-ubuntu.sh README.md "$root/"
   chmod 0755 "$root/install-ubuntu.sh" "$root/bin/linux-$arch"/*

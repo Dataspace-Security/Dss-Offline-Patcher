@@ -2,6 +2,15 @@ module offpatch
 
 go 1.27.1
 
+// Pinned so that one agent version means one pmagent.exe. The compiler and
+// linker decide a binary's bytes, so a new Go release changes the agent even
+// when nothing about the agent has, and an endpoint agent that is a new,
+// unknown file at every release never earns any standing with antivirus (see
+// scripts/dist.sh). Raising this is fine and expected for a Go security fix:
+// raise internal/agent.Version with it, so the new bytes arrive as a new
+// agent version rather than silently under the old one.
+toolchain go1.27.5
+
 require (
 	filippo.io/age v1.3.2
 	github.com/tc-hib/winres v0.3.1

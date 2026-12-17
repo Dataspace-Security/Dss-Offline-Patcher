@@ -126,7 +126,8 @@ PORT=8443 PORT_SET=0
 EXTRA_HOSTS=""
 INSECURE=0 INSECURE_SET=0
 WITH_AGENT=0
-GO_VERSION="1.27.2"
+GO_VERSION="1.27.5"   # downloaded only when this machine has no usable Go; go.mod's toolchain, so
+                      # a server that builds from source gets the same agent bytes as the release
 AGENT_SERVER="" AGENT_TOKEN="" AGENT_CA="" PUBKEY_IN="" ROOTPUB_IN=""
 AUDIT_DIR_IN="" BACKUP_DIR_IN="" BACKUP_KEEP_IN="" SKIP_BACKUP=0
 ALLOW_FROM=()
@@ -1758,11 +1759,19 @@ else
   VERSION=${VERSION:-$(cd "$SRC" && git describe --tags --always 2>/dev/null || echo dev)}
   AGENT_VER=$(cat "$SRC/AGENT_VERSION" 2>/dev/null || sed -n 's/^var Version = "\(.*\)"$/\1/p' "$SRC/internal/agent/agent.go" | head -n 1)
   AGENT_VER=${AGENT_VER:-0.0.0-dev}
+  # Build with the Go that is here -- the one found on this machine, or the one downloaded just
+  # above -- and never fetch another. go.mod pins a toolchain so that our own releases build the
+  # same agent every time (scripts/dist.sh), and without this an older local Go would read that
+  # pin and try to download the pinned one: on an isolated server, with no way out to the
+  # internet, that turns a working source install into a failed one. The Go version check above
+  # has already made sure the toolchain here is new enough to build this source.
+  export GOTOOLCHAIN=local
   export GOFLAGS=-trimpath CGO_ENABLED=0
   ( cd "$SRC"
     $GO build -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER -X offpatch/internal/server.Version=$VERSION" -o "$STAGE/pmserver" ./cmd/pmserver
     $GO build -ldflags "-s -w" -o "$STAGE/pmctl" ./cmd/pmctl
-    $GO build -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/pmagent" ./cmd/pmagent )
+    # -buildvcs=false, as for the agent-dist binaries below: one agent version, one agent binary.
+    $GO build -buildvcs=false -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/pmagent" ./cmd/pmagent )
 fi
 
 # Never downgrade a local agent that has self-upgraded past this release.
@@ -2410,7 +2419,10 @@ PY
     rc=0
     ( cd "$SRC" && for t in windows/amd64:pmagent.exe linux/amd64:pmagent-linux-amd64 linux/arm64:pmagent-linux-arm64 darwin/arm64:pmagent-macos-arm64; do
         os=${t%%/*}; rest=${t#*/}; arch=${rest%%:*}; name=${rest#*:}
-        GOOS=$os GOARCH=$arch $GO build -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/agent-dist/$name" ./cmd/pmagent || exit 1
+        # -trimpath -buildvcs=false: the same agent version builds the same bytes, so a server
+        # that rebuilds from source at every upgrade keeps offering its endpoints the very same
+        # file instead of a new, unknown one each time (scripts/dist.sh explains why that matters).
+        GOOS=$os GOARCH=$arch $GO build -trimpath -buildvcs=false -ldflags "-s -w -X offpatch/internal/agent.Version=$AGENT_VER" -o "$STAGE/agent-dist/$name" ./cmd/pmagent || exit 1
       done ) || rc=$?
     rm -f "$SRC"/cmd/pmagent/rsrc_windows_*.syso
     [ $rc = 0 ] || die "could not build the agent binaries"
