@@ -90,6 +90,48 @@ type nul > "%CAFILE%"
 >> "%CAFILE%" echo {{$line}}
 {{end -}}
 {{end}}
+{{if .Sign}}
+rem Trust this server's agent-signing certificate before fetching the agent, so that what lands on
+rem this computer is a signed program from a named publisher rather than an unknown file -- which is
+rem what Windows, and endpoint security that reads a file's publisher, judges it by. The certificate
+rem signs code and nothing else (its only extended key usage is Code Signing), so a computer that
+rem trusts it still cannot be made to accept a TLS certificate or any other kind from this key. It is
+rem the public half: it verifies signatures, it cannot make them. Root makes the chain validate (the
+rem certificate is self-signed, so it is its own root); TrustedPublisher is what tells Windows this
+rem publisher's code may run without prompting. -f replaces an existing copy rather than adding a
+rem second one, so re-running this installer leaves one of each.
+echo ==^> Trusting the agent-signing certificate
+set "CERFILE=%DIR%\agent-signing.cer"
+type nul > "%CERFILE%"
+{{range $line := .Sign.PEM -}}
+>> "%CERFILE%" echo {{$line}}
+{{end -}}
+rem certutil reports failure as an HRESULT, which is negative (0x80070005 and the like), and
+rem `if errorlevel 1` is true only for codes of 1 or more -- it would read every one of those as
+rem success. Compare the code itself instead.
+rem
+rem Group Policy can forbid changing the machine's trusted roots, and on a computer where it does
+rem this cannot succeed. That must not cost the computer its agent: an agent that installs while
+rem this computer still treats the publisher as unknown is exactly what it had before, and better
+rem than no agent at all. So this is reported and the install goes on.
+set "TRUSTED=1"
+certutil -f -addstore Root "%CERFILE%" >nul 2>&1
+if %errorlevel% neq 0 set "TRUSTED=0"
+certutil -f -addstore TrustedPublisher "%CERFILE%" >nul 2>&1
+if %errorlevel% neq 0 set "TRUSTED=0"
+if "%TRUSTED%"=="1" (
+  echo   thumbprint: {{.Sign.Thumbprint}}
+) else (
+  rem No "!" in these lines: this script runs with delayed expansion, which eats it.
+  echo   * could not add the agent-signing certificate to this computer's trusted roots and publishers.
+  echo   * This computer will still see the agent as coming from an unknown publisher, which is what
+  echo   * endpoint security blocks. Deploy %CERFILE% to Trusted Root Certification Authorities and
+  echo   * Trusted Publishers by Group Policy instead ^(runbook 09^), then run this installer again.
+)
+rem cmd.exe has no way to read an Authenticode signature, so unlike windows.ps1 this installer
+rem cannot re-check that pmagent.exe is signed by the certificate above. The SHA-256 check below
+rem is what proves the file is the one this server offered, and it is unchanged.
+{{end}}
 
 set "STATEFILE=%STATE%\agent.json"
 set "ENROLLED=0"

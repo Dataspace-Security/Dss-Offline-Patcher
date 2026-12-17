@@ -376,9 +376,18 @@ sc query offpatch-agent`,
       {platform === "windows" && data?.agent_signing && (
         <div className={`banner ${data.agent_signing.exe_signed ? "banner-info" : "banner-warn"}`}>
           {data.agent_signing.exe_signed
-            ? <><b>pmagent.exe is signed by this server</b> ({data.agent_signing.publisher}, thumbprint <Mono>{data.agent_signing.thumbprint}</Mono>, valid until {data.agent_signing.not_after.slice(0, 10)}).</>
-            : <><b>This server has a signing certificate, but the offered pmagent.exe is not signed by it</b> (re-run install-ubuntu.sh).</>}
-          {" "}PCs and antivirus trust it once the bank's IT deploys this certificate by Group Policy to <i>Trusted Root Certification Authorities</i> and <i>Trusted Publishers</i> (runbook 09).{" "}
+            ? <>
+                <b>pmagent.exe is signed by this server</b> ({data.agent_signing.publisher}, thumbprint <Mono>{data.agent_signing.thumbprint}</Mono>, valid until {data.agent_signing.not_after.slice(0, 10)}).
+                {" "}The one-line Windows installers below trust this certificate on the PC before they download the agent, so for them nothing has to be set up first.
+                {" "}For PCs enrolled another way, the bank's IT deploys it by Group Policy to <i>Trusted Root Certification Authorities</i> and <i>Trusted Publishers</i> (runbook 09).
+                {" "}It signs code and nothing else, so trusting it cannot make a PC accept a TLS certificate from this key. To undo it on a PC:{" "}
+                <Mono>certutil -delstore Root {data.agent_signing.thumbprint}</Mono> and the same with <Mono>TrustedPublisher</Mono>.
+              </>
+            : <>
+                <b>This server has a signing certificate, but the offered pmagent.exe is not signed by it</b> (re-run install-ubuntu.sh).
+                {" "}Until it is, the installers below leave this certificate alone: trusting it would change every PC for nothing.
+              </>}
+          {" "}
           <button className="btn btn-sm" onClick={() => void downloadSigningCert(data.agent_signing!.file)}>Download the certificate</button>
         </div>
       )}
@@ -412,9 +421,9 @@ sc query offpatch-agent`,
             path, or file", or the agent service stops)? Endpoint security flags programs it does not know yet: it is a false
             positive. Restore the file and add the exceptions in runbook 09 (folders <Mono>C:\Program Files\offpatch\</Mono> and
             {" "}<Mono>C:\ProgramData\offpatch\</Mono>, service <Mono>offpatch-agent</Mono>, the file's SHA-256 or its publisher).
-            {data?.agent_signing
-              ? <> This server signs the agent: once the bank's IT trusts its certificate (above) by Group Policy and in the antivirus, one exception covers every version.</>
-              : <> Lasting fix: let this server sign the agent (<Mono>sudo ./install-ubuntu.sh --sign-agent</Mono>) and have the bank's IT trust that publisher once, by Group Policy and in the antivirus.</>}
+            {data?.agent_signing?.exe_signed
+              ? <> This server signs the agent, and the one-line installers trust its certificate (above) on the PC themselves, so the agent arrives as a signed program from a named publisher rather than an unknown file. Antivirus that judges a file by its publisher then needs one exception for every version instead of one per release; antivirus that only trusts publishers it knows of its own accord still needs the bank's IT to allow this one.</>
+              : <> Lasting fix: let this server sign the agent (<Mono>sudo ./install-ubuntu.sh --sign-agent</Mono>), after which the one-line installers trust that publisher on each PC themselves.</>}
             {" "}Send the detection name to support so the vendor can report the false positive.{" "}
             {isSuper && <Link to={paths.docs("antivirus")}>Antivirus and code signing →</Link>}
           </div>

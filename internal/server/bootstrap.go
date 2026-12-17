@@ -156,6 +156,7 @@ func (s *Server) bootstrapWindows(w http.ResponseWriter, r *http.Request) {
 		"Keys":      pems,
 		"Root":      strings.TrimSpace(rootPEM),
 		"CA":        strings.TrimSpace(caPEM(s)),
+		"Sign":      s.signingForScript(),
 	}); err != nil {
 		s.fail(w, err)
 		return
@@ -181,6 +182,12 @@ func (s *Server) bootstrapWindowsCmd(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		token = r.URL.Query().Get("token")
 	}
+	// cmd.exe has no heredoc, so the certificate goes in as `echo` lines like
+	// every other PEM in this template.
+	var sign map[string]any
+	if sc := s.signingForScript(); sc != nil {
+		sign = map[string]any{"PEM": pemLines(sc.PEM), "Thumbprint": sc.Thumbprint}
+	}
 	var buf bytes.Buffer
 	if err := windowsBootstrapCmd.Execute(&buf, map[string]any{
 		"Server":    url,
@@ -189,6 +196,7 @@ func (s *Server) bootstrapWindowsCmd(w http.ResponseWriter, r *http.Request) {
 		"Keys":      keyLines,
 		"Root":      pemLines(rootPEM),
 		"CA":        pemLines(caPEM(s)),
+		"Sign":      sign,
 	}); err != nil {
 		s.fail(w, err)
 		return

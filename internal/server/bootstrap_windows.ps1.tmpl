@@ -82,6 +82,54 @@ try {
     }
   }
 
+{{- if .Sign}}
+
+  # Trust this server's agent-signing certificate BEFORE fetching the agent, so that what lands
+  # on this computer is a signed program from a named publisher rather than an unknown file --
+  # which is what Windows, and endpoint security that reads a file's publisher, judges it by.
+  # The certificate signs code and nothing else (its only extended key usage is Code Signing),
+  # so a computer that trusts it still cannot be made to accept a TLS certificate or any other
+  # kind from this key. It is the public half: it verifies signatures, it cannot make them.
+  Step 'Trusting the agent-signing certificate'
+  $CerFile = Join-Path $Dir 'agent-signing.cer'
+  [IO.File]::WriteAllText($CerFile, @'
+{{.Sign.PEM}}
+'@)
+  $SignThumb = '{{.Sign.Thumbprint}}'
+  $cer = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $CerFile
+  if ($cer.Thumbprint -ne $SignThumb) {
+    throw "the agent-signing certificate is not the one this server published (thumbprint $($cer.Thumbprint), expected $SignThumb)"
+  }
+  # Root makes the chain validate (the certificate is self-signed, so it is its own root);
+  # TrustedPublisher is what tells Windows this publisher's code may run without prompting.
+  # Adding a certificate already in the store would leave a second copy, so check first.
+  #
+  # Group Policy can forbid changing the machine's trusted roots, and on a computer where it
+  # does, this step cannot succeed. That must not cost the computer its agent: an agent that
+  # installs while this computer still treats the publisher as unknown is exactly what it had
+  # before, and better than no agent at all. So this is reported and the install goes on.
+  $SignTrusted = $true
+  foreach ($StoreName in @('Root', 'TrustedPublisher')) {
+    try {
+      $store = New-Object Security.Cryptography.X509Certificates.X509Store $StoreName, 'LocalMachine'
+      $store.Open('ReadWrite')
+      try {
+        if ($store.Certificates.Find('FindByThumbprint', $SignThumb, $false).Count -eq 0) { $store.Add($cer) }
+      } finally { $store.Close() }
+    } catch {
+      $SignTrusted = $false
+      Write-Warning "could not add the agent-signing certificate to this computer's $StoreName store: $($_.Exception.Message)"
+    }
+  }
+  if ($SignTrusted) {
+    Write-Host "  publisher: $($cer.Subject) ($SignThumb)"
+  } else {
+    Write-Warning ("This computer will still see the agent as coming from an unknown publisher, which is what endpoint " +
+      "security blocks. Deploy $CerFile to Trusted Root Certification Authorities and Trusted Publishers by Group " +
+      "Policy instead (runbook 09), then run this installer again.")
+  }
+{{- end}}
+
   Step 'Downloading pmagent.exe'
   $new = "$Exe.new" # inside the locked folder, so it cannot be swapped after the hash check
   Invoke-WebRequest -UseBasicParsing -Uri "$Server/api/agent-setup/bootstrap/files/pmagent.exe" -Headers @{ 'X-Enrollment-Token' = $token } -OutFile $new
@@ -91,6 +139,22 @@ try {
     throw "pmagent.exe failed its SHA-256 check (got $got, expected $ExeSha)"
   }
   Write-Host "  SHA-256 ok ($ExeSha)"
+{{- if .Sign}}
+  # The hash above already proves this is the file the server offered; this proves that file
+  # carries a signature made by the certificate above. A server that signs its agent only
+  # generates this check when the agent on offer really is signed, so a file signed by anything
+  # else -- or by nothing -- means something is wrong and none of it is installed.
+  #
+  # Whether Windows then calls the signature Valid depends on trusting the certificate, which
+  # the step above may not have been allowed to do; that is reported there, and is not a reason
+  # to refuse an agent whose signer is right.
+  $sig = Get-AuthenticodeSignature -LiteralPath $new
+  if ($sig.SignerCertificate.Thumbprint -ne $SignThumb -or ($SignTrusted -and $sig.Status -ne 'Valid')) {
+    Remove-Item -LiteralPath $new -Force
+    throw "pmagent.exe is not signed by this server's certificate (signature $($sig.Status), signer $($sig.SignerCertificate.Thumbprint)); nothing was installed"
+  }
+  Write-Host "  signature ok (signed by $($sig.SignerCertificate.Subject); Windows reports $($sig.Status))"
+{{- end}}
 
   if ($svc -and $svc.Status -ne 'Stopped') {
     Stop-Service $Service -Force
@@ -188,6 +252,9 @@ try {
 }
 Step 'Done'
 Get-Service $Service | Format-Table -AutoSize Name, Status, StartType
+{{- if .Sign}}
+Write-Host "The agent is signed by $($cer.Subject), thumbprint $SignThumb, now trusted by this computer." -ForegroundColor Green
+{{- end}}
 Write-Host "This computer now checks in with $Server. Check it in the console under Endpoints." -ForegroundColor Green
 }
 Remove-Variable t -ErrorAction SilentlyContinue
