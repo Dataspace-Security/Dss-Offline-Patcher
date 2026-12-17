@@ -534,6 +534,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/agent-setup/bootstrap/windows.ps1", s.bootstrapWindows)
 	mux.HandleFunc("GET /api/agent-setup/bootstrap/windows.cmd", s.bootstrapWindowsCmd)
+	mux.HandleFunc("GET /api/agent-setup/bootstrap/linux.sh", s.bootstrapLinux)
+	mux.HandleFunc("GET /api/agent-setup/bootstrap/ca.pem", s.bootstrapCA)
 	mux.HandleFunc("GET /api/agent-setup/bootstrap/files/{name}", s.bootstrapFile)
 	mux.HandleFunc("GET /api/agent-setup/bootstrap/setup.json", s.bootstrapSetup)
 	mux.HandleFunc("POST /api/agent/enroll", s.agentEnroll)

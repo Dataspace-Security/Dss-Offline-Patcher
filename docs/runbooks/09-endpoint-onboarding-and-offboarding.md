@@ -250,6 +250,45 @@ Notes:
   re-running the enrollment command, which takes the server-signed copy.
 - Turn it off with `--no-sign-agent` (the certificate stays in `/etc/offpatch/codesign`).
 
+## Onboarding — Linux endpoint, with one command
+
+A Linux endpoint installs from one pasted line, like a Windows PC. Console → Endpoints →
+**Agent setup** → **Linux endpoint** shows it with the token filled in:
+
+```bash
+T='enr_…'; C=$(mktemp) && curl -fsSk 'https://10.0.0.5:8443/api/agent-setup/bootstrap/ca.pem' -o "$C" && \
+  [ "$(grep -v CERTIFICATE----- "$C" | base64 -d | sha256sum | cut -d' ' -f1)" = '<CA SHA-256>' ] && \
+  curl -fsS --cacert "$C" -H "X-Enrollment-Token: $T" \
+  'https://10.0.0.5:8443/api/agent-setup/bootstrap/linux.sh' | sudo bash
+```
+
+It fetches the CA unverified, checks it against the fingerprint the console put in the command,
+and only then sends the token — over a connection verified with that CA. Then it downloads the
+agent for this machine's architecture (`uname -m`), checks its SHA-256, enrols, and installs and
+starts the `offpatch-agent` systemd unit. Re-running it repairs an existing agent and keeps the
+enrolment.
+
+It installs exactly what `install-ubuntu.sh --role agent` installs — `/opt/offpatch/bin/pmagent`,
+the identity in `/var/lib/offpatch`, the unit written by `pmagent service install` — so a machine
+set up either way is the same machine afterwards, and `install-ubuntu.sh --status` recognises it.
+
+Requirements on the endpoint: `curl`, coreutils (`sha256sum`, `base64`) and systemd. It refuses to
+run as a non-root user, and stops without installing anything if the agent fails its SHA-256 check.
+
+Code signing has no part here. It is an Authenticode mechanism: nothing on Linux judges an ELF
+binary by its publisher, so the agent is proven by its hash instead. The signing certificate
+(above) is for Windows PCs only.
+
+Where the one command is not available — a lab server on plain HTTP, no CA, or a release that
+staged no Linux agent — use:
+
+```bash
+sudo ./install-ubuntu.sh --role agent --server https://10.0.0.5:8443 \
+     --token enr_… --ca ca.pem --pubkey bundle.pub
+```
+
+Later upgrades need no arguments: `sudo ./install-ubuntu.sh` keeps the role, server and keys.
+
 ## Onboarding — mass rollout
 
 1. **One token per site and group set**, `max_uses` slightly above the machine count, short expiry:

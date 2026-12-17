@@ -14,7 +14,11 @@ Running the enrolment again repairs the agent and keeps its identity. A PC enrol
 
 ## Linux and macOS [x]
 
-`.deb` and `.rpm` packages, or `install-ubuntu.sh --role agent` on Linux; a launchd service on macOS. Endpoints connect by IP address, so no DNS or hosts-file entry is needed.
+A Linux endpoint installs from one pasted line too, from Agent setup → **Linux endpoint**: it checks this server against the CA fingerprint in the command before it sends the token, downloads the agent for the machine's architecture, checks its SHA-256, enrols and starts the `offpatch-agent` systemd unit. It installs exactly what `install-ubuntu.sh --role agent` installs, so either route leaves the same machine behind. Needs `curl`, coreutils and systemd; `install-ubuntu.sh --role agent` still works where those are missing or the server has no CA.
+
+Code signing does not apply on Linux — it is a Windows mechanism — so the agent is proven by its hash instead.
+
+macOS: a launchd service, from the documented `pmagent enroll` steps. `.deb` and `.rpm` packages are also built. Endpoints connect by IP address, so no DNS or hosts-file entry is needed.
 
 ## Machine identity [x]
 

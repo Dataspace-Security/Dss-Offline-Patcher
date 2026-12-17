@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, errMsg, saveBlob } from "../api";
-import type { AgentSetup } from "../types";
-import { fmtBytes, useLoad } from "../util";
+import type { AgentSetup, EnrollmentToken } from "../types";
+import { fmtBytes, splitList, useLoad } from "../util";
 import { paths } from "../paths";
 import { useCan } from "../auth";
 import { ErrorBanner, Mono } from "./ui";
 
-type Platform = "windows" | "sim";
+type Platform = "windows" | "linux" | "sim";
 
 const TOKEN_PLACEHOLDER = "<enrollment-token>";
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "::1"];
@@ -78,6 +78,29 @@ export function windowsOneLiner(agentURL: string, token: string, caSha256: strin
   return (
     `$t='${token}'; Add-Type -TypeDefinition '${PIN_CSHARP}'; [OffpatchPin2]::Install('${caSha256.toUpperCase()}', $${opts.web ? "true" : "false"}); ` +
     `iex (irm '${agentURL}/api/agent-setup/bootstrap/windows.ps1' -Headers @{'X-Enrollment-Token'=$t})`
+  );
+}
+
+/**
+ * The Linux endpoint's one-line install, the counterpart of the PowerShell
+ * line above.
+ *
+ * It fetches this server's CA unverified, checks it against the fingerprint
+ * the console took from the server itself, and only then sends the enrollment
+ * token -- over a connection verified with that CA. So the token never
+ * travels unverified, which is what the PowerShell pin achieves inside the
+ * handshake.
+ *
+ * The fingerprint covers the certificate's DER, which is the base64 between
+ * the PEM's two marker lines: checking it needs nothing but curl and
+ * coreutils, so there is nothing to install on the endpoint first.
+ */
+export function linuxOneLiner(agentURL: string, token: string, caSha256: string): string {
+  const b = `${agentURL}/api/agent-setup/bootstrap`;
+  return (
+    `T='${token}'; C=$(mktemp) && curl -fsSk '${b}/ca.pem' -o "$C" && ` +
+    `[ "$(grep -v CERTIFICATE----- "$C" | base64 -d | sha256sum | cut -d' ' -f1)" = '${caSha256.toLowerCase()}' ] && ` +
+    'curl -fsS --cacert "$C" -H "X-Enrollment-Token: $T" ' + `'${b}/linux.sh' | sudo bash`
   );
 }
 
@@ -222,8 +245,43 @@ export function AgentSetupGuide({ token, groups, site }: { token?: string; group
   const [winShell, setWinShell] = useState<"cmd" | "powershell">("cmd");
   const [simHost, setSimHost] = useState("pc-lab-01");
   const [dlError, setDlError] = useState<string | null>(null);
+  // A token made on this page. "Add endpoints" used to be the one place that
+  // could not finish the job: every command here showed a placeholder and sent
+  // the admin to the Endpoints page to make a token, then showed the same
+  // guide again in a dialog over there.
+  const [made, setMade] = useState<EnrollmentToken | null>(null);
+  const [mkGroups, setMkGroups] = useState("");
+  const [mkSite, setMkSite] = useState("");
+  const [mkUses, setMkUses] = useState("1");
+  const [mkHours, setMkHours] = useState("24");
+  const [mkBusy, setMkBusy] = useState(false);
+  const [mkError, setMkError] = useState<string | null>(null);
+  const canEnroll = useCan("user");
+  const mkU = Number(mkUses);
+  const mkH = Number(mkHours);
+  // Same limits the Endpoints dialog enforces: a token for many machines may
+  // not also be long-lived.
+  const mkValid = Number.isInteger(mkU) && mkU >= 1 && mkU <= 10000
+    && Number.isFinite(mkH) && mkH > 0 && (mkU <= 1 || mkH <= 336);
+  const createToken = async () => {
+    setMkBusy(true);
+    setMkError(null);
+    try {
+      setMade(await api.post<EnrollmentToken>("/api/enrollment-tokens", {
+        groups: splitList(mkGroups), site: mkSite.trim(), expires_in_hours: mkH, max_uses: mkU,
+      }));
+    } catch (e) {
+      setMkError(errMsg(e));
+    } finally {
+      setMkBusy(false);
+    }
+  };
 
-  const tok = token || TOKEN_PLACEHOLDER;
+  const liveToken = token || made?.token;
+  // The groups and site the token in the commands actually carries.
+  const shownGroups = made ? splitList(mkGroups) : (groups ?? []);
+  const shownSite = made ? mkSite.trim() : (site ?? "");
+  const tok = liveToken || TOKEN_PLACEHOLDER;
   const keys = data?.trusted_keys ?? [];
   const keyFile = (i: number) => (keys.length === 1 ? "bundle.pub" : `bundle-${i + 1}.pub`);
   const agentExe = data?.agent_files.find((f) => f.name.toLowerCase() === "pmagent.exe");
@@ -243,6 +301,10 @@ export function AgentSetupGuide({ token, groups, site }: { token?: string; group
   const hostInCert = certHosts.length === 0 || certHosts.includes(host.replace(/^\[|\]$/g, ""));
   const hostIsPublic = publicNames.includes(host.toLowerCase());
   const canOneLiner = hasCA && !isHttp && urlValid && hostInCert && !!data?.windows_bootstrap && !!data?.ca_sha256;
+  // A Linux endpoint needs no staged pmagent.exe and no windows_bootstrap: its
+  // own binary and the same pinned CA are all the one-line install uses.
+  const hasLinuxAgent = (data?.agent_files ?? []).some((f) => f.name === "pmagent-linux-amd64" || f.name === "pmagent-linux-arm64");
+  const canLinuxOneLiner = hasCA && !isHttp && urlValid && hostInCert && !!data?.ca_sha256 && hasLinuxAgent;
 
   const winCmds = useMemo(() => {
     const pub = keys.map((_, i) => `C:\\offpatch\\${keyFile(i)}`).join(",") || "C:\\offpatch\\bundle.pub";
@@ -319,6 +381,7 @@ sc query offpatch-agent`,
 
       <div className="tabs">
         <button className={`tab ${platform === "windows" ? "tab-on" : ""}`} onClick={() => setPlatform("windows")}>Windows endpoint</button>
+        <button className={`tab ${platform === "linux" ? "tab-on" : ""}`} onClick={() => setPlatform("linux")}>Linux endpoint</button>
         <button className={`tab ${platform === "sim" ? "tab-on" : ""}`} onClick={() => setPlatform("sim")}>Simulated endpoint (lab)</button>
       </div>
 
@@ -334,7 +397,7 @@ sc query offpatch-agent`,
           </label>
         ) : hasCA ? (
           <div className="hint setup-ca">
-            This server issues agent certificates; <Mono>-ca C:\offpatch\ca.pem</Mono> is added to the commands automatically.
+            This server issues agent certificates; <Mono>-ca {platform === "linux" ? "/etc/offpatch/ca.pem" : "C:\\offpatch\\ca.pem"}</Mono> is added to the commands automatically.
           </div>
         ) : (
           <label className="check setup-ca">
@@ -367,9 +430,55 @@ sc query offpatch-agent`,
           Plain HTTP is acceptable on an isolated lab network only. In production set <Mono>tls_cert</Mono>/<Mono>tls_key</Mono> on the server and pin the CA.
         </div>
       )}
-      {!token && (
+      {!liveToken && (canEnroll ? (
+        <div className="setup-quick">
+          <h3>First: an enrollment token</h3>
+          <div className="hint">
+            Every command on this page carries one. It is what lets a machine enrol, and nothing else: it cannot read or
+            change anything on this server. Each enrolment uses one of its uses.
+          </div>
+          <div className="form-grid">
+            <label className="field">
+              <span>Groups <em className="muted">comma-separated, optional</em></span>
+              <input value={mkGroups} onChange={(e) => setMkGroups(e.target.value)} placeholder="pilot, workstations" />
+            </label>
+            <label className="field">
+              <span>Site <em className="muted">optional</em></span>
+              <input value={mkSite} onChange={(e) => setMkSite(e.target.value)} placeholder="hq" />
+            </label>
+            <label className="field">
+              <span>Machines <em className="muted">how many may enrol with it</em></span>
+              <input className="mono" value={mkUses} onChange={(e) => setMkUses(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Valid for <em className="muted">hours</em></span>
+              <input className="mono" value={mkHours} onChange={(e) => setMkHours(e.target.value)} />
+            </label>
+          </div>
+          <ErrorBanner error={mkError} />
+          <div className="step-row">
+            <button className="btn btn-primary" disabled={!mkValid || mkBusy} onClick={() => void createToken()}>
+              {mkBusy ? "Creating…" : "Create enrollment token"}
+            </button>
+            <span className="hint">
+              {mkU > 1
+                ? `One command then enrols ${mkU} machines, for up to 336 hours.`
+                : "For several machines, raise Machines before creating it."}
+            </span>
+          </div>
+        </div>
+      ) : (
         <div className="banner banner-info">
-          The commands below show <Mono>{TOKEN_PLACEHOLDER}</Mono>. Create an enrollment token on the Endpoints page; each token enrolls one device.
+          The commands below show <Mono>{TOKEN_PLACEHOLDER}</Mono>. Creating an enrollment token needs the <b>user</b> role;
+          an operator with it can make one on the <Link to="/endpoints">Endpoints</Link> page.
+        </div>
+      ))}
+      {made && (
+        <div className="banner banner-ok">
+          <b>Enrollment token created.</b> The commands below are ready to use as they are
+          {made.max_uses > 1 ? <> for up to <b>{made.max_uses}</b> machines</> : <> for <b>one</b> machine</>}, until{" "}
+          <Mono>{new Date(made.expires_at).toLocaleString()}</Mono>. It is shown here only now: the server keeps no copy
+          it can show again.
         </div>
       )}
 
@@ -391,7 +500,7 @@ sc query offpatch-agent`,
           <button className="btn btn-sm" onClick={() => void downloadSigningCert(data.agent_signing!.file)}>Download the certificate</button>
         </div>
       )}
-      {platform === "windows" && canOneLiner && token && (
+      {platform === "windows" && canOneLiner && liveToken && (
         <div className="setup-quick">
           <h3>Install with a double-click (no command line) {isSuper && <Link to={paths.docs("endpoints", "enrolling-windows-pcs")} className="doc-help">Guide</Link>}</h3>
           <ol className="steps">
@@ -431,7 +540,7 @@ sc query offpatch-agent`,
       )}
       {platform === "windows" && canOneLiner && (
         <div className="setup-quick">
-          <h3>{token ? "Or: one-command install" : "One-command install"}</h3>
+          <h3>{liveToken ? "Or: one-command install" : "One-command install"}</h3>
           <div className="hint">
             On the endpoint, open <b>Command Prompt as Administrator</b> (or <b>PowerShell as Administrator</b>) and paste this line. It
             downloads and verifies <Mono>pmagent.exe</Mono>, enrolls the
@@ -453,7 +562,7 @@ sc query offpatch-agent`,
               PowerShell (Administrator)
             </button>
           </div>
-          {token ? (
+          {liveToken ? (
             winShell === "cmd" ? (
               <CodeBlock lang="cmd.exe (Administrator)" code={windowsOneLinerCmd(url, tok, caPem)} />
             ) : (
@@ -466,6 +575,55 @@ sc query offpatch-agent`,
             </div>
           )}
           <div className="hint">CA SHA-256 <Mono>{data?.ca_sha256}</Mono></div>
+        </div>
+      )}
+      {platform === "linux" && (
+        <div className="setup-quick">
+          <h3>One-command install</h3>
+          {canLinuxOneLiner && liveToken ? (
+            <>
+              <div className="hint">
+                On the endpoint, paste this line as a user who can <Mono>sudo</Mono>. It downloads and verifies the agent for this
+                machine's architecture, enrolls it and starts the <Mono>offpatch-agent</Mono> service — the same binary, identity and
+                systemd unit that <Mono>install-ubuntu.sh --role agent</Mono> installs. Re-running it repairs an existing agent.
+              </div>
+              <CodeBlock lang="Linux endpoint (sudo)" code={linuxOneLiner(url, tok, data?.ca_sha256 ?? "")} />
+              <div className="hint">
+                It needs <Mono>curl</Mono>, <Mono>coreutils</Mono> and <Mono>systemd</Mono>, and checks this server against the CA
+                fingerprint below before it sends the token. Code signing does not apply here: it is a Windows mechanism, and the agent
+                is proven by its SHA-256 instead.
+              </div>
+              <div className="hint">CA SHA-256 <Mono>{data?.ca_sha256}</Mono></div>
+            </>
+          ) : !liveToken ? (
+            <div className="banner banner-info">
+              The command contains an enrollment token. <Link to="/endpoints">Endpoints → Create enrollment token</Link> shows
+              it ready to paste (set <i>max uses</i> to enroll several machines with one command).
+            </div>
+          ) : !hasLinuxAgent ? (
+            <div className="banner banner-info">
+              <b>No Linux agent is staged on this server</b>: it stages <Mono>pmagent-linux-amd64</Mono> and{" "}
+              <Mono>pmagent-linux-arm64</Mono> in <Mono>{data?.agent_dist_dir}</Mono> from release 0.10.35 on. Until then, install the
+              agent with the command below.
+            </div>
+          ) : (
+            <div className="banner banner-info">
+              <b>One-command install is not available on this server</b>: it needs HTTPS, because the command pins this server's
+              certificate so an endpoint can never be handed a fake agent.{" "}
+              {isHttp ? "This server runs plain HTTP (a lab setup)" : "This server has no certificate authority configured"}, so use
+              the command below.
+            </div>
+          )}
+          <h3 style={{ marginTop: "1.25rem" }}>Or: from the release or a git checkout</h3>
+          <div className="hint">On a machine that already has the DSS Patcher source or release folder:</div>
+          <CodeBlock
+            lang="Linux endpoint (sudo)"
+            code={`sudo ./install-ubuntu.sh --role agent --server ${url} --token ${tok} --ca ca.pem --pubkey bundle.pub`}
+          />
+          <div className="hint">
+            Download <Mono>ca.pem</Mono> and <Mono>bundle.pub</Mono> with the buttons below and put them in that folder. Later upgrades
+            need no arguments: <Mono>sudo ./install-ubuntu.sh</Mono> keeps the role, server and keys.
+          </div>
         </div>
       )}
       {platform === "windows" && hasCA && urlValid && !hostInCert && (
@@ -488,7 +646,7 @@ sc query offpatch-agent`,
         </div>
       )}
 
-      <ManualWrap collapsed={platform === "windows" && canOneLiner}>
+      <ManualWrap collapsed={(platform === "windows" && canOneLiner && !!liveToken) || (platform === "linux" && canLinuxOneLiner && !!liveToken)}>
       <ol className="steps">
         <li>
           <h3>Get the files</h3>
@@ -553,7 +711,7 @@ sc query offpatch-agent`,
               </div>
             </li>
           </>
-        ) : (
+        ) : platform === "sim" ? (
           <>
             <li>
               <h3>Enroll</h3>
@@ -565,14 +723,14 @@ sc query offpatch-agent`,
               <div className="hint">The simulated agent pretends to be Windows 10 22H2 x64 and records "installs" in its state directory.</div>
             </li>
           </>
-        )}
+        ) : null}
 
         <li>
           <h3>Confirm</h3>
           <div className="hint">
             The endpoint appears on the Endpoints page after its first check-in
-            {groups && groups.length > 0 && <> in group(s) {groups.map((g) => <span key={g} className="tag">{g}</span>)}</>}
-            {site && <> at site <b>{site}</b></>}. It only receives a deployment when one of the deployment's stages includes one of its groups (or <span className="tag">all</span>).
+            {shownGroups.length > 0 && <> in group(s) {shownGroups.map((g) => <span key={g} className="tag">{g}</span>)}</>}
+            {shownSite && <> at site <b>{shownSite}</b></>}. It only receives a deployment when one of the deployment's stages includes one of its groups (or <span className="tag">all</span>).
           </div>
         </li>
       </ol>

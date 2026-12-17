@@ -60,10 +60,50 @@ func pemLines(s string) []string {
 	return lines
 }
 
+// The same one-command install for a Linux endpoint. Windows endpoints are the common case in a
+// bank, but a Linux endpoint had no equivalent at all: its admin had to type the role, server,
+// token, CA and signing keys into install-ubuntu.sh by hand and fetch two files first, while a
+// Windows PC on the same network needed one pasted line. This is that line.
+//
+// Code signing has no part here: it is an Authenticode mechanism, and nothing on Linux judges an
+// ELF binary by a publisher. The agent is proven by its SHA-256, which this script has before it
+// downloads anything.
+//
+//go:embed bootstrap_linux.sh.tmpl
+var linuxBootstrapSrc string
+
+var linuxBootstrap = template.Must(template.New("linux.sh").Parse(linuxBootstrapSrc))
+
 // Host header values we are willing to template into a script.
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9.\-]+(:[0-9]{1,5})?$|^\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?$`)
 
 const bootstrapExe = "pmagent.exe"
+
+// The Linux agents the server stages, by what `uname -m` prints on the
+// machines they are for. One linux.sh serves every architecture: it carries
+// the SHA-256 of each, so a machine can only ever install the binary built
+// for it.
+var linuxAgents = []struct{ Uname, Name string }{
+	{"x86_64|amd64", "pmagent-linux-amd64"},
+	{"aarch64|arm64", "pmagent-linux-arm64"},
+}
+
+// bootstrapServes reports whether the token-only bootstrap route may hand out
+// this agent-dist file. Everything else in agent-dist (the signing
+// certificate, a vendor's extra files) stays behind an admin login: an
+// enrollment token is held by whoever is setting up a PC, not by an
+// administrator.
+func bootstrapServes(name string) bool {
+	if name == bootstrapExe {
+		return true
+	}
+	for _, a := range linuxAgents {
+		if name == a.Name {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *Server) bootstrapAllowed(w http.ResponseWriter, r *http.Request) bool {
 	token := r.Header.Get("X-Enrollment-Token")
@@ -206,6 +246,67 @@ func (s *Server) bootstrapWindowsCmd(w http.ResponseWriter, r *http.Request) {
 	w.Write(crlf(buf.Bytes()))
 }
 
+// bootstrapLinux is GET /api/agent-setup/bootstrap/linux.sh: the Linux
+// endpoint's one-command install, the same contract as windows.ps1 (same
+// enrollment token header, same staged agent, same pinned keys and CA).
+//
+// Unlike the Windows installers this one is rendered for every architecture
+// the server has an agent for, because the script -- not the server -- is
+// what knows the machine it is running on.
+func (s *Server) bootstrapLinux(w http.ResponseWriter, r *http.Request) {
+	if !s.bootstrapAllowed(w, r) {
+		return
+	}
+	url, hostOK := s.serverURL(r)
+	if !hostOK {
+		writeErr(w, http.StatusBadRequest, "invalid Host header")
+		return
+	}
+	type linuxAgent struct{ Uname, Name, SHA256 string }
+	agents := make([]linuxAgent, 0, len(linuxAgents))
+	for _, a := range linuxAgents {
+		_, sum, err := manifest.HashFile(filepath.Join(s.distDir(), a.Name))
+		if err != nil {
+			continue // an older release staged only pmagent.exe; the others still work
+		}
+		agents = append(agents, linuxAgent{a.Uname, a.Name, sum})
+	}
+	if len(agents) == 0 {
+		s.log.Warn("linux bootstrap requested but no Linux agent is staged", "dir", s.distDir())
+		writeErr(w, http.StatusNotFound, "no Linux agent is staged on the server")
+		return
+	}
+	keys, rootPEM, err := s.setupKeys(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	pems := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pems = append(pems, strings.TrimSpace(k.PublicKey))
+	}
+	token := r.Header.Get("X-Enrollment-Token")
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	var buf bytes.Buffer
+	if err := linuxBootstrap.Execute(&buf, map[string]any{
+		"Server": url,
+		"HTTPS":  strings.HasPrefix(url, "https://"),
+		"Token":  token,
+		"Agents": agents,
+		"Keys":   pems,
+		"Root":   strings.TrimSpace(rootPEM),
+		"CA":     strings.TrimSpace(caPEM(s)),
+	}); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(buf.Bytes())
+}
+
 // crlf gives a batch file Windows line endings. cmd.exe finds `call :label`
 // and `goto` targets reliably only in CRLF files: with LF endings a label is
 // missed depending on where it falls in the file ("The system cannot find
@@ -243,9 +344,41 @@ func (s *Server) bootstrapSetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
+// bootstrapCA is GET /api/agent-setup/bootstrap/ca.pem, and the one route
+// here that needs no enrollment token.
+//
+// A Linux endpoint has to trust this server's CA before it can make a
+// verified request, and the token must not travel over an unverified one. So
+// the one-line install fetches this unverified, checks it against the CA
+// fingerprint the console put in that line, and only then sends the token.
+// Windows does the same thing inside PowerShell, from the certificate chain
+// of the handshake itself.
+//
+// Nothing is given away by serving it: a CA certificate is the public half of
+// the CA, and this server already hands it to every client that opens a TLS
+// connection to it.
+func (s *Server) bootstrapCA(w http.ResponseWriter, r *http.Request) {
+	// Only on the internal network. Endpoints reach this server by IP on the
+	// bank's own network; the public console certificate is for admins in a
+	// browser, and the internal CA is nothing to volunteer to the internet,
+	// token or no token.
+	if s.isPublicPath(r) {
+		writeErr(w, http.StatusMisdirectedRequest, "the internal CA is served on the internal network only: use "+s.agentURL())
+		return
+	}
+	pem := caPEM(s)
+	if pem == "" {
+		writeErr(w, http.StatusNotFound, "this server has no internal CA (lab mode)")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write([]byte(pem))
+}
+
 func (s *Server) bootstrapFile(w http.ResponseWriter, r *http.Request) {
-	if r.PathValue("name") != bootstrapExe {
-		writeErr(w, http.StatusNotFound, "only pmagent.exe is offered here")
+	if !bootstrapServes(r.PathValue("name")) {
+		writeErr(w, http.StatusNotFound, "only the agent binaries are offered here")
 		return
 	}
 	s.agentSetupFile(w, r)

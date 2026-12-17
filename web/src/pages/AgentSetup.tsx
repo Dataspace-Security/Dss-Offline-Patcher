@@ -12,7 +12,7 @@ export default function AgentSetupPage() {
         title="Agent setup"
         sub="Install the DSS Patcher agent on an endpoint. It talks only to this server and has no internet or Windows Update fallback."
       >
-        {canEnroll && <Link className="btn btn-primary" to={`${paths.endpoints}?enroll=1`}>Create enrollment token</Link>}
+        {canEnroll && <Link className="btn" to={paths.endpoints}>Endpoints</Link>}
       </PageHeader>
       <div className="card">
         <AgentSetupGuide />
