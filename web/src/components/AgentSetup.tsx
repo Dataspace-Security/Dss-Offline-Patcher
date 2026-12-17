@@ -423,7 +423,7 @@ sc query offpatch-agent`,
             {" "}<Mono>C:\ProgramData\offpatch\</Mono>, service <Mono>offpatch-agent</Mono>, the file's SHA-256 or its publisher).
             {data?.agent_signing?.exe_signed
               ? <> This server signs the agent, and the one-line installers trust its certificate (above) on the PC themselves, so the agent arrives as a signed program from a named publisher rather than an unknown file. Antivirus that judges a file by its publisher then needs one exception for every version instead of one per release; antivirus that only trusts publishers it knows of its own accord still needs the bank's IT to allow this one.</>
-              : <> Lasting fix: let this server sign the agent (<Mono>sudo ./install-ubuntu.sh --sign-agent</Mono>), after which the one-line installers trust that publisher on each PC themselves.</>}
+              : <> Lasting fix: this server is not signing the agent, so the PCs get an unknown unsigned program. A server signs it by default, so re-running the installer (<Mono>sudo ./install-ubuntu.sh</Mono>, or a console upgrade) is enough unless signing was turned off here with <Mono>--no-sign-agent</Mono>. The one-line installers then trust that publisher on each PC themselves.</>}
             {" "}Send the detection name to support so the vendor can report the false positive.{" "}
             {isSuper && <Link to={paths.docs("antivirus")}>Antivirus and code signing →</Link>}
           </div>

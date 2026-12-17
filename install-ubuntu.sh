@@ -100,13 +100,15 @@
 #   --agent-exe FILE                  offer this signed pmagent.exe to the PCs instead of the unsigned
 #                                     build. Refused unless it is exactly this release's pmagent.exe,
 #                                     only signed. Needed again after each upgrade (new version)
-#   --sign-agent                      or let THIS server sign pmagent.exe itself (no purchased
-#                                     certificate, offline, every install and console upgrade): it
-#                                     creates a code-signing-only certificate once ($ETC/codesign, key
-#                                     root only), signs and verifies the agent, and offers the
-#                                     certificate in the console (Agent setup) for the bank's IT to trust
-#                                     on the PCs via Group Policy (runbook 09). Remembered;
-#                                     --no-sign-agent turns it off. A bank-signed --agent-exe wins.
+#   --no-sign-agent                   do NOT let this server sign pmagent.exe. By default (role all or
+#                                     server) it signs the agent itself, with no purchased certificate,
+#                                     offline, on every install and console upgrade: it creates a
+#                                     code-signing-only certificate once ($ETC/codesign, key root only),
+#                                     signs and verifies the agent, and offers the certificate in the
+#                                     console (Agent setup) and to the Windows installers, which trust it
+#                                     on each PC themselves. --sign-agent asks for the default
+#                                     explicitly; --no-sign-agent is remembered. A bank-signed
+#                                     --agent-exe wins over both.
 #
 # Console behind a reverse proxy on this host (optional; role all/server). When another program
 # (Temps, nginx, a load balancer) owns 443 and terminates TLS for the console's name, pmserver also
@@ -279,7 +281,15 @@ fi
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo $0 $*"
 EGRESS_LOCK=${EGRESS_LOCK_IN:-$(state_get EGRESS_LOCK)}; EGRESS_LOCK=${EGRESS_LOCK:-1}
 MDNS=${MDNS_IN:-$(state_get MDNS)}; MDNS=${MDNS:-1}
-SIGN_AGENT=${SIGN_AGENT_IN:-$(state_get SIGN_AGENT)}; SIGN_AGENT=${SIGN_AGENT:-0}
+# A server signs the Windows agent itself unless told not to: endpoint security blocks an unknown
+# unsigned program, and the Windows installers trust this certificate on the PC themselves. Only an
+# explicit --sign-agent / --no-sign-agent is remembered as a choice (SIGN_AGENT_SET), so installs made
+# before signing became the default pick it up on their next upgrade.
+SIGN_AGENT_SET=$(state_get SIGN_AGENT_SET); [ -z "$SIGN_AGENT_IN" ] || SIGN_AGENT_SET=1
+if [ -n "$SIGN_AGENT_IN" ]; then SIGN_AGENT=$SIGN_AGENT_IN
+elif [ "$SIGN_AGENT_SET" = 1 ]; then SIGN_AGENT=$(state_get SIGN_AGENT); SIGN_AGENT=${SIGN_AGENT:-0}
+else case "$ROLE" in all|server) SIGN_AGENT=1 ;; *) SIGN_AGENT=0 ;; esac
+fi
 
 # Values end up in JSON, systemd units and ufw rules: accept plain paths / numbers / CIDRs only.
 safe_path() { [[ "$1" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$2 must be an absolute path of letters, digits, . _ - / (got: $1)"; }
@@ -2952,6 +2962,7 @@ NTP_SERVERS=$NTP_SERVERS
 SIGNED_AGENT=$SIGNED_AGENT
 SIGNED_AGENT_WANTED=$WANT_SIGNED
 SIGN_AGENT=$SIGN_AGENT
+SIGN_AGENT_SET=$SIGN_AGENT_SET
 EOF
 chmod 0644 "$STATE_FILE"
 

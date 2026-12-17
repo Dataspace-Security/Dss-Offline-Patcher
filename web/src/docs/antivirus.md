@@ -35,18 +35,21 @@ A signed agent can be trusted by its publisher, which also covers every later ve
 
 | Way | Who signs | What the PCs need | Each release |
 |---|---|---|---|
-| The server signs (`--sign-agent`) | The DSS Patcher server itself, with a code-signing-only certificate it creates; the key is readable by root only | The bank's IT deploys the certificate once by Group Policy, to Trusted Root and Trusted Publishers, and trusts that publisher in the antivirus | Automatic, also on console upgrades |
+| The server signs (the default) | The DSS Patcher server itself, with a code-signing-only certificate it creates; the key is readable by root only | The bank's IT deploys the certificate once by Group Policy, to Trusted Root and Trusted Publishers, and trusts that publisher in the antivirus | Automatic, also on console upgrades |
 | The bank signs (`--agent-exe`) | The bank, with its own internal certificate authority | Usually already trusted on domain PCs | Sign each new agent version |
 | The vendor signs | Dataspace Security, with a publicly trusted certificate | Nothing | Automatic |
 
 Server signing and bank signing are available today. Vendor signing is supported by the release build but needs the certificate, so releases are not yet signed this way.
 
-## Turning on server signing [~]
+## Server signing [~]
 
-1. On the server, once: `sudo ./install-ubuntu.sh --backup-keep 3 --sign-agent`. Later runs and console upgrades keep signing.
-2. Endpoints → Add endpoints shows "pmagent.exe is signed by this server" with the certificate's thumbprint. Download the certificate there.
-3. The bank's IT imports it by Group Policy into **Trusted Root Certification Authorities** and **Trusted Publishers**, and trusts that publisher in the antivirus console.
-4. Re-run the enrolment, or the setup, once on PCs installed before.
+A server signs the agent by default, from the first install and on every console upgrade: nothing to turn on. A server installed before this was the default starts signing the next time `install-ubuntu.sh` runs (a console upgrade counts).
+
+1. Endpoints → Add endpoints shows "pmagent.exe is signed by this server" with the certificate's thumbprint.
+2. The Windows install command and setup install that certificate on each PC themselves, into **Trusted Root Certification Authorities** and **Trusted Publishers**, and refuse to run an agent it did not sign. Where Group Policy forbids that, they say so and carry on, and the bank's IT deploys the certificate by Group Policy instead (download it on the same page).
+3. Trust that publisher in the antivirus console.
+4. Re-run the enrolment, or the setup, once on PCs installed before — their agent is still the unsigned copy.
+5. Turn it off with `sudo ./install-ubuntu.sh --no-sign-agent` (remembered; the certificate stays on the server).
 5. On a PC, `Get-AuthenticodeSignature "C:\Program Files\offpatch\pmagent.exe"` must show **Valid**.
 
 The signature has no timestamp, because there is no time-stamping service offline. It is valid while the certificate is, which is 10 years.

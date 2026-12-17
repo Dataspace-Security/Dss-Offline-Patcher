@@ -187,7 +187,7 @@ export type AgentSetup = {
   checkin_interval_seconds: number;
   agent_files: { name: string; size: number; sha256: string }[];
   agent_dist_dir: string;
-  // install-ubuntu.sh --sign-agent: this server signs pmagent.exe; null otherwise
+  // this server signs pmagent.exe itself (the install-ubuntu.sh default); null otherwise
   agent_signing?: { file: string; publisher: string; thumbprint: string; not_after: string; exe_signed: boolean } | null;
   // v1.1
   ca_certificate: string; // PEM; "" in lab mode

@@ -140,3 +140,42 @@ func TestWindowsInstallersWithoutSigning(t *testing.T) {
 		})
 	}
 }
+
+// A server signs the Windows agent itself unless the bank says otherwise.
+//
+// The trust step above only reaches a PC when this server is actually
+// signing: signingForScript returns nothing otherwise, and the installer is
+// then exactly the one that shipped before the step existed. So the whole
+// feature is only as good as the installer's default, and that default lives
+// in a shell script no Go test would otherwise look at. A server installed
+// before signing became the default must pick it up on its next upgrade too,
+// so only an explicit --sign-agent / --no-sign-agent counts as a choice to
+// remember.
+func TestInstallerSignsTheAgentByDefault(t *testing.T) {
+	b, err := os.ReadFile("../../install-ubuntu.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh := string(b)
+
+	if strings.Contains(sh, `SIGN_AGENT=${SIGN_AGENT_IN:-$(state_get SIGN_AGENT)}; SIGN_AGENT=${SIGN_AGENT:-0}`) {
+		t.Error("install-ubuntu.sh defaults SIGN_AGENT to 0 again: a server would offer the PCs an unsigned pmagent.exe, and the Windows installers would skip the trust step")
+	}
+	for _, want := range []string{
+		// The default itself: on for a server, off where there is no agent to offer.
+		`case "$ROLE" in all|server) SIGN_AGENT=1 ;; *) SIGN_AGENT=0 ;; esac`,
+		// Only an explicit flag is remembered as a choice...
+		`[ -z "$SIGN_AGENT_IN" ] || SIGN_AGENT_SET=1`,
+		// ...and the remembered choice wins over the default.
+		`elif [ "$SIGN_AGENT_SET" = 1 ]; then`,
+		// Written to the install state, or every upgrade would forget it.
+		"SIGN_AGENT_SET=$SIGN_AGENT_SET",
+	} {
+		if !strings.Contains(sh, want) {
+			t.Errorf("install-ubuntu.sh no longer contains %q", want)
+		}
+	}
+	if !strings.Contains(sh, "--no-sign-agent) SIGN_AGENT_IN=0 ;;") {
+		t.Error("install-ubuntu.sh no longer offers --no-sign-agent: with signing on by default a bank has no way to turn it off")
+	}
+}

@@ -199,13 +199,11 @@ Simpler than the steps above when the bank has no code-signing template or does 
 every release by hand: the server signs `pmagent.exe` itself at every install and every upgrade
 (also from the console).
 
-1. Turn it on once (remembered by later runs and by console upgrades):
+1. Nothing to turn on: a server signs the agent by default, at every install and every console
+   upgrade. A server installed before this was the default starts signing the next time the
+   installer runs, so a console upgrade is enough; `--sign-agent` asks for it explicitly.
 
-   ```bash
-   sudo ./install-ubuntu.sh --backup-keep 3 --sign-agent
-   ```
-
-   The first run creates the server's **agent-signing certificate**: RSA 3072, self-signed, valid
+   The first such run creates the server's **agent-signing certificate**: RSA 3072, self-signed, valid
    10 years, usable **only for code signing** (it cannot vouch for websites, even when trusted as a
    root). Key in `/etc/offpatch/codesign/agent-signing.key` (root only; the running pmserver never
    reads it). Each run signs the agent, verifies the signature with that certificate and proves the
