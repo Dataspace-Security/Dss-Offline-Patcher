@@ -58,6 +58,21 @@ function Secure-Dir($p) {
   }
 }
 
+# What endpoint security looks like when it takes an unrecognised program away: the file lands and
+# is gone a moment later, or is refused as it is written. Either reads like a network or disk fault,
+# so say which it is, and hand over the one thing an exception needs -- the hash. (Only SYSTEM and
+# Administrators can write to $Dir by the time this can happen, so nothing else is taking the file.)
+function Blocked($why) {
+  return ($why + "`n" +
+    "  Endpoint security (antivirus) on this computer almost certainly removed it. To let it " +
+    "through, your security team can allow SHA-256 $ExeSha -- Trend Micro Apex One and most others " +
+    "match a machine-learning detection by hash, not by folder -- or exclude the folders $Dir and " +
+    "$State.`n" +
+    "  The lasting fix is to have the server sign the agent, so it arrives as a signed program from " +
+    "a named publisher instead of an unknown file. A server running offpatch 0.10.34 or later signs " +
+    "by default: re-run its installer, then run this command again.")
+}
+
 $svc = Get-Service $Service -ErrorAction SilentlyContinue
 $wasRunning = $svc -and $svc.Status -eq 'Running'
 $previous = $null    # identity moved aside for a re-enrollment, restored if it fails
@@ -132,8 +147,27 @@ try {
 
   Step 'Downloading pmagent.exe'
   $new = "$Exe.new" # inside the locked folder, so it cannot be swapped after the hash check
-  Invoke-WebRequest -UseBasicParsing -Uri "$Server/api/agent-setup/bootstrap/files/pmagent.exe" -Headers @{ 'X-Enrollment-Token' = $token } -OutFile $new
-  $got = (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLower()
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$Server/api/agent-setup/bootstrap/files/pmagent.exe" -Headers @{ 'X-Enrollment-Token' = $token } -OutFile $new
+  } catch {
+    $m = $_.Exception.Message
+    if ($m -match 'denied|cannot access|another process|virus|malicious|not find') {
+      throw (Blocked "pmagent.exe could not be written to ${new}: $m")
+    }
+    throw "could not download pmagent.exe from ${Server}: $m"
+  }
+  if (-not (Test-Path -LiteralPath $new)) {
+    throw (Blocked "pmagent.exe downloaded, then disappeared from $new before it could be checked.")
+  }
+  if ((Get-Item -LiteralPath $new -Force).Length -eq 0) {
+    Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    throw (Blocked "pmagent.exe arrived as an empty file.")
+  }
+  try {
+    $got = (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLower()
+  } catch {
+    throw (Blocked "pmagent.exe could not be read back from ${new}: $($_.Exception.Message)")
+  }
   if ($got -ne $ExeSha) {
     Remove-Item -LiteralPath $new -Force
     throw "pmagent.exe failed its SHA-256 check (got $got, expected $ExeSha)"

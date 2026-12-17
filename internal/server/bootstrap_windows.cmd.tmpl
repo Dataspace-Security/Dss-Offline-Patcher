@@ -168,8 +168,15 @@ if errorlevel 1 (
   goto :fail
 )
 
+rem Endpoint security that judges an unrecognised program by its reputation alone takes the file
+rem away as it lands -- after curl has already reported success. Catch that here rather than let
+rem certutil fail on a file that is no longer there, which reads like a disk fault instead.
+if not exist "%NEWEXE%" goto :blocked
+for %%A in ("%NEWEXE%") do if "%%~zA"=="0" goto :blocked
+
 set "GOTSHA="
 for /f "skip=1 tokens=*" %%H in ('certutil -hashfile "%NEWEXE%" SHA256') do if not defined GOTSHA set "GOTSHA=%%H"
+if not defined GOTSHA goto :blocked
 rem certutil prints the hash as space-separated byte pairs ("a1 b2 c3 ..."), unlike
 rem Get-FileHash in windows.ps1, which is already compact hex; strip the spaces before comparing.
 set "GOTSHA=%GOTSHA: =%"
@@ -288,6 +295,19 @@ echo ==^> Done
 sc query "%SERVICE%"
 echo This computer now checks in with %SERVER%. Check it in the console under Endpoints.
 exit /b 0
+
+:blocked
+echo   x pmagent.exe did not survive on this computer: it downloaded, then was gone ^(or empty^) before
+echo     it could be checked. Endpoint security ^(antivirus^) almost certainly removed it -- by this
+echo     point only SYSTEM and Administrators can write to %DIR%, so nothing else is taking the file.
+echo     To let it through, your security team can allow SHA-256 %EXESHA256% ^(Trend Micro Apex One and
+echo     most others match a machine-learning detection by hash, not by folder^), or exclude the folders
+echo     %DIR% and %STATE%.
+echo     The lasting fix is to have the server sign the agent, so it arrives as a signed program from a
+echo     named publisher instead of an unknown file. A server running offpatch 0.10.34 or later signs by
+echo     default: re-run its installer, then run this command again.
+del /f /q "%NEWEXE%" >nul 2>&1
+goto :fail
 
 :fail
 if defined PREVIOUS if "%ENROLLEDNOW%"=="0" (

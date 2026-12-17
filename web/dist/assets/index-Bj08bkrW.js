@@ -375,6 +375,7 @@ A patch agent does all of these by design. What the person sees:
 
 - "Suspicious File Blocked";
 - "Windows cannot access the specified device, path, or file" (the file was already quarantined);
+- the download appearing to succeed and the file being gone a moment later, before the installer can check it;
 - an agent service that stops or shows "Disabled" right after it starts.
 
 ## Get a PC working again [x]
@@ -388,7 +389,7 @@ A patch agent does all of these by design. What the person sees:
 3. Run the enrolment again on the PC. It repairs the service in place.
 4. Send the detection name and scan type to support, so the vendor can report the false positive.
 
-The install command and the setup check the service 15 seconds after it starts. If it was stopped or disabled, they show what Windows recorded and the exceptions to ask for.
+The install command stops at the download if the file does not survive on the PC, names antivirus as the cause and prints the SHA-256 an exception is written against. It and the setup also check the service 15 seconds after it starts. If it was stopped or disabled, they show what Windows recorded and the exceptions to ask for.
 
 ## Signing the agent [~]
 
