@@ -3,11 +3,13 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -43,7 +45,8 @@ func TestAlertNotificationsEndToEnd(t *testing.T) {
 	}))
 	defer gw.Close()
 
-	e := newEnvOpts(t, false, "")
+	// The relay's CA file is in a temp dir: allow it for CA files set in the console.
+	e := newEnvOpts(t, false, fmt.Sprintf(`"notify_file_dirs": [%q],`, filepath.Dir(relay.CAFile)))
 	settings := map[string]any{
 		"min_severity": "warning",
 		"events":       []string{"deployment_awaiting_approval", "deployment_activated", "deployment_completed", "bundle_received"},

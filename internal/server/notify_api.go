@@ -116,8 +116,9 @@ func viewOf(set store.NotifySettings) notifySettingsView {
 // pmserver.json by whoever runs the server; the console can keep or clear
 // them but never point them at another file. Otherwise a console account
 // could send a stored password, or any file the server can read (its MFA
-// or audit-signing key), to a host of its choosing.
-func settingsOf(v notifySettingsView, cur store.NotifySettings) (store.NotifySettings, []string, error) {
+// or audit-signing key), to a host of its choosing. A CA file entered here
+// (new or changed) must be in one of fileDirs (notify_file_dirs).
+func settingsOf(v notifySettingsView, cur store.NotifySettings, fileDirs []string) (store.NotifySettings, []string, error) {
 	// Events absent (null) = the defaults; [] = none.
 	set := store.NotifySettings{ConsoleURL: v.ConsoleURL, MinSeverity: v.MinSeverity, Events: v.Events}
 	changed := []string{}
@@ -145,6 +146,12 @@ func settingsOf(v notifySettingsView, cur store.NotifySettings) (store.NotifySet
 			return bad("%s changed: clear %s and enter the secret again (a secret is only sent where it was configured for)", what, field)
 		}
 	}
+	caFile := func(field, in, old string) error {
+		if in == "" || in == old {
+			return nil
+		}
+		return checkNotifyFileDir(field, in, fileDirs)
+	}
 	if e := v.Email; e != nil {
 		c := e.EmailChannel
 		var old store.EmailChannel
@@ -152,6 +159,9 @@ func settingsOf(v notifySettingsView, cur store.NotifySettings) (store.NotifySet
 			old = *cur.Email
 		}
 		moved := c.Addr != old.Addr || c.Username != old.Username || c.CAFile != old.CAFile
+		if err := caFile("email.ca_file", c.CAFile, old.CAFile); err != nil {
+			return set, nil, err
+		}
 		var err error
 		if c.Password, err = secret("email.password", e.Password, old.Password, moved, "the SMTP relay, user or CA file"); err != nil {
 			return set, nil, err
@@ -171,6 +181,9 @@ func settingsOf(v notifySettingsView, cur store.NotifySettings) (store.NotifySet
 				old = *cur.SMS.HTTP
 			}
 			moved := g.URL != old.URL || g.AuthHeader != old.AuthHeader || g.CAFile != old.CAFile
+			if err := caFile("sms.http.ca_file", g.CAFile, old.CAFile); err != nil {
+				return set, nil, err
+			}
 			var err error
 			if g.AuthValue, err = secret("sms.http.auth_value", h.AuthValue, old.AuthValue, moved, "the SMS gateway URL, auth header or CA file"); err != nil {
 				return set, nil, err
@@ -189,6 +202,9 @@ func settingsOf(v notifySettingsView, cur store.NotifySettings) (store.NotifySet
 			old = *cur.Webhook
 		}
 		moved := c.URL != old.URL || c.CAFile != old.CAFile
+		if err := caFile("webhook.ca_file", c.CAFile, old.CAFile); err != nil {
+			return set, nil, err
+		}
 		var err error
 		if c.Token, err = secret("webhook.token", w.Token, old.Token, moved, "the webhook URL or CA file"); err != nil {
 			return set, nil, err
@@ -245,7 +261,7 @@ func (s *Server) putNotifySettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	set, changed, err := settingsOf(v, cur)
+	set, changed, err := settingsOf(v, cur, s.cfg.notifyFileDirs())
 	if err != nil {
 		s.fail(w, err)
 		return

@@ -21,6 +21,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -621,6 +622,30 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(strings.NewReplacer("\r", " ", "\n", " ").Replace(s)), " ")
 }
 
+// headerValue makes s safe as one e-mail header value: CR and LF (and every
+// other control character, which some relays treat as a line break) become
+// spaces and runs of white space collapse to one.
+func headerValue(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r < 0x20 || r == 0x7f || r == '\u0085' || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// headerAddress re-encodes an address for a From/To header from its parsed
+// form (the display name RFC 2047 encoded, the address quoted as needed), so
+// what reaches the header is exactly the address that was validated; text
+// that does not parse is only made single-line.
+func headerAddress(s string) string {
+	if a, err := mail.ParseAddress(headerValue(s)); err == nil {
+		return a.String()
+	}
+	return headerValue(s)
+}
+
 func truncateRunes(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s
@@ -636,13 +661,21 @@ func truncateRunes(s string, n int) string {
 // MIME-Version headers (strict relays and DLP gateways reject mail
 // without them), an RFC 2047 encoded subject and a quoted-printable UTF-8
 // body.
+//
+// Every header value goes through headerValue, so no CR, LF or other
+// control character from a subject, address or display name can end a
+// header early and inject another one (Bcc:, a second body, ...).
 func buildMessage(from string, to []string, subject, body string, now time.Time) []byte {
 	var b bytes.Buffer
-	hdr := func(k, v string) { b.WriteString(k + ": " + oneLine(v) + "\r\n") }
+	hdr := func(k, v string) { b.WriteString(k + ": " + headerValue(v) + "\r\n") }
 	hdr("Date", now.Format(time.RFC1123Z))
-	hdr("From", from)
-	hdr("To", strings.Join(to, ", "))
-	hdr("Subject", mime.QEncoding.Encode("utf-8", oneLine(subject)))
+	hdr("From", headerAddress(from))
+	rcpts := make([]string, 0, len(to))
+	for _, t := range to {
+		rcpts = append(rcpts, headerAddress(t))
+	}
+	hdr("To", strings.Join(rcpts, ", "))
+	hdr("Subject", mime.QEncoding.Encode("utf-8", headerValue(subject)))
 	hdr("Message-ID", messageID(from, now))
 	hdr("MIME-Version", "1.0")
 	hdr("Content-Type", `text/plain; charset="utf-8"`)
@@ -1029,12 +1062,91 @@ func redactURL(u *url.URL) string {
 
 // ---- shared helpers ----
 
+// maxNotifyFile bounds a notification CA or secret file.
+const maxNotifyFile = 1 << 20
+
+// cleanNotifyPath checks a CA or secret file path from the notification
+// settings: it must be absolute and already clean (no "." or ".."
+// elements, no doubled separators), so the file read is the file named.
+func cleanNotifyPath(p string) (string, error) {
+	if strings.ContainsRune(p, 0) || !filepath.IsAbs(p) {
+		return "", fmt.Errorf("%q: want an absolute path", p)
+	}
+	clean := filepath.Clean(p)
+	if clean != p || strings.Contains(p, "..") {
+		return "", fmt.Errorf("%q: want a clean absolute path (no \".\" or \"..\" elements)", p)
+	}
+	return clean, nil
+}
+
+// withinDirs reports whether the clean absolute path p is inside one of dirs
+// (after resolving symbolic links, so a link cannot lead out of them).
+func withinDirs(p string, dirs []string) bool {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			d = real
+		}
+		rel, err := filepath.Rel(filepath.Clean(d), p)
+		if err == nil && rel != "." && filepath.IsLocal(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkNotifyFileDir: a CA file entered in the console must lie in one of
+// the directories pmserver.json allows (notify_file_dirs, default: the
+// directory of pmserver.json). Otherwise a console account could have the
+// server open any file it can read (keys, /proc, devices).
+func checkNotifyFileDir(field, p string, dirs []string) error {
+	clean, err := cleanNotifyPath(p)
+	if err != nil {
+		return store.Errf(store.ErrInvalid, "%s: %v", field, err)
+	}
+	if !withinDirs(clean, dirs) {
+		return store.Errf(store.ErrInvalid, "%s: %q is outside the directories allowed for notification files (notify_file_dirs in pmserver.json: %s)",
+			field, p, strings.Join(dirs, ", "))
+	}
+	return nil
+}
+
+// readNotifyFile reads a notification CA or secret file: a clean absolute
+// path to a regular file of at most maxNotifyFile bytes.
+func readNotifyFile(p string) ([]byte, error) {
+	clean, err := cleanNotifyPath(p)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(clean)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", clean)
+	}
+	if fi.Size() > maxNotifyFile {
+		return nil, fmt.Errorf("%s: larger than %d bytes", clean, maxNotifyFile)
+	}
+	return io.ReadAll(io.LimitReader(f, maxNotifyFile))
+}
+
 // secretOf: the stored secret, else the contents of file.
 func secretOf(inline, file string) (string, error) {
 	if inline != "" || file == "" {
 		return inline, nil
 	}
-	b, err := os.ReadFile(file)
+	b, err := readNotifyFile(file)
 	if err != nil {
 		return "", err
 	}
@@ -1047,7 +1159,7 @@ func loadCAPool(caFile string) (*x509.CertPool, error) {
 	if caFile == "" {
 		return nil, nil
 	}
-	b, err := os.ReadFile(caFile)
+	b, err := readNotifyFile(caFile)
 	if err != nil {
 		return nil, fmt.Errorf("CA file: %w", err)
 	}
@@ -1190,7 +1302,7 @@ func validateNotify(set store.NotifySettings) error {
 			}
 		}
 		if e.PasswordFile != "" {
-			if _, err := os.ReadFile(e.PasswordFile); err != nil {
+			if _, err := readNotifyFile(e.PasswordFile); err != nil {
 				return bad("email.password_file: %v", err)
 			}
 		}
@@ -1260,7 +1372,7 @@ func validateNotify(set store.NotifySettings) error {
 				return bad("sms.http: line breaks are not allowed in header values")
 			}
 			if h.AuthValueFile != "" {
-				if _, err := os.ReadFile(h.AuthValueFile); err != nil {
+				if _, err := readNotifyFile(h.AuthValueFile); err != nil {
 					return bad("sms.http.auth_value_file: %v", err)
 				}
 			}

@@ -94,8 +94,23 @@ func (s *Server) unsign(v string) ([]byte, bool) {
 	return b, hmac.Equal(mac, m.Sum(nil))
 }
 
+// safeReturn: p if it is a path on this server, else "/". Refused: anything
+// not starting with exactly one "/" ("//host" and "/\\host" are
+// protocol-relative to browsers), backslashes and control characters
+// (browsers drop tab/CR/LF, so "/\t/host" would become "//host"), and
+// anything that parses with a scheme, host or user info.
 func safeReturn(p string) string {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.Contains(p, "\\") {
+	if p == "" || p[0] != '/' || strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/\\") {
+		return "/"
+	}
+	for _, c := range p {
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return "/"
+		}
+	}
+	u, err := url.Parse(p)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
+		!strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
 		return "/"
 	}
 	return p
@@ -132,7 +147,8 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	c, err := r.Cookie(stateCookie)
-	http.SetCookie(w, &http.Cookie{Name: stateCookie, Value: "", Path: "/auth/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: stateCookie, Value: "", Path: "/auth/", MaxAge: -1, HttpOnly: true, Secure: secureRequest(r),
+		SameSite: http.SameSiteLaxMode})
 	if err != nil {
 		s.loginFail(w, r, "Login session expired; please try again.")
 		return

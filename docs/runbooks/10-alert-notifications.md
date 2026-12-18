@@ -92,7 +92,11 @@ only ever sent to the relay / gateway / webhook it was entered for. If you chang
 address, the SMTP user, a URL, the auth header name or a CA file, enter the secret again (the save
 is refused otherwise). Secret files (`password_file`, `auth_value_file`) can only be set in
 `pmserver.json` by whoever administers the server; the console shows them and can clear them, but
-cannot point them at another file.
+cannot point them at another file. A CA file (`ca_file`) entered or changed in the console must be
+a clean absolute path inside the directory of `pmserver.json` (for example `/etc/offpatch/`), or
+inside one of the directories listed in `"notify_file_dirs": ["/etc/offpatch", "/etc/ssl/bank"]` in
+`pmserver.json`; anything else is refused on save. CA and secret files must be regular files of at
+most 1 MiB.
 
 ```json
 "notify": {

@@ -48,6 +48,12 @@ type State struct {
 	TrustSeq    int64             `json:"trust_seq,omitempty"`
 	Revoked     []string          `json:"revoked,omitempty"` // key IDs revoked as compromised
 	Sim         *SimConfig        `json:"sim,omitempty"`
+	// InsecureSkipHostnameCheck (off by default; set by hand in agent.json
+	// only) still requires a server certificate issued by the pinned CA in
+	// ca_file but accepts it for any host name. For an endpoint whose
+	// server_url uses a name or address missing from the server certificate,
+	// until the certificate is reissued with it (pmserver reissue-server-cert).
+	InsecureSkipHostnameCheck bool `json:"insecure_skip_hostname_check,omitempty"`
 }
 
 func statePath(dir string) string { return filepath.Join(dir, "agent.json") }
@@ -121,7 +127,13 @@ func PlatformFor(s *State, dir string) (Platform, error) {
 
 // httpClient talks only to the configured server. Proxies from the
 // environment are ignored so there is no path to anywhere else.
-func httpClient(caFile, certFile, keyFile string) (*http.Client, error) {
+//
+// With a CA file, the server certificate is verified the standard way
+// (crypto/tls) against that pinned CA only, including the server URL's host
+// name. insecureSkipHostname (agent.json insecure_skip_hostname_check, an
+// explicit opt-in) keeps the chain check against the pinned CA but skips the
+// name check.
+func httpClient(caFile, certFile, keyFile string, insecureSkipHostname bool) (*http.Client, error) {
 	tr := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
@@ -131,6 +143,7 @@ func httpClient(caFile, certFile, keyFile string) (*http.Client, error) {
 		// certificate request) even on a name browsers get a public certificate for.
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{pki.AgentALPN, "http/1.1"}},
 	}
+	var rt http.RoundTripper = tr
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
 		if err != nil {
@@ -142,28 +155,15 @@ func httpClient(caFile, certFile, keyFile string) (*http.Client, error) {
 		}
 		cas := pemCerts(pem)
 		tr.TLSClientConfig.RootCAs = pool
-		tr.TLSClientConfig.InsecureSkipVerify = true
-		tr.TLSClientConfig.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
-				return errors.New("no server certificate presented")
+		if insecureSkipHostname {
+			// Opt-in only: crypto/tls cannot check the chain without the
+			// name, so the chain to the pinned CA is checked here instead.
+			tr.TLSClientConfig.InsecureSkipVerify = insecureSkipHostname
+			tr.TLSClientConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+				return verifyPinnedChain(cs.PeerCertificates, pool, cas)
 			}
-			cert, err := x509.ParseCertificate(rawCerts[0])
-			if err != nil {
-				return err
-			}
-			opts := x509.VerifyOptions{
-				Roots:       pool,
-				CurrentTime: time.Now(),
-			}
-			if _, err := cert.Verify(opts); err == nil {
-				return nil
-			}
-			opts.DNSName = ""
-			if _, err = cert.Verify(opts); err == nil {
-				return nil
-			}
-			return caNotYetValid(cert, pool, cas, opts.CurrentTime, err)
 		}
+		rt = &pinnedCATransport{Transport: tr, pool: pool, cas: cas}
 	}
 	if certFile != "" {
 		pair, err := tls.LoadX509KeyPair(certFile, keyFile)
@@ -173,10 +173,53 @@ func httpClient(caFile, certFile, keyFile string) (*http.Client, error) {
 		tr.TLSClientConfig.Certificates = []tls.Certificate{pair}
 	}
 	return &http.Client{
-		Transport: tr,
+		Transport: rt,
 		// Never follow redirects: a redirect could point outside the server.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
+}
+
+// verifyPinnedChain: the server's certificate chains to the pinned CA pool
+// (any host name; used only with insecure_skip_hostname_check).
+func verifyPinnedChain(certs []*x509.Certificate, pool *x509.CertPool, cas []*x509.Certificate) error {
+	if len(certs) == 0 {
+		return errors.New("no server certificate presented")
+	}
+	inter := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		inter.AddCert(c)
+	}
+	now := time.Now()
+	if _, err := certs[0].Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: now}); err != nil {
+		return caNotYetValid(certs[0], pool, cas, now, err)
+	}
+	return nil
+}
+
+// pinnedCATransport explains two verification failures crypto/tls reports
+// tersely: a pinned CA that is not valid yet (reported only as "unknown
+// authority") and a server URL whose name the certificate does not cover.
+type pinnedCATransport struct {
+	*http.Transport
+	pool *x509.CertPool
+	cas  []*x509.Certificate
+}
+
+func (t *pinnedCATransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.Transport.RoundTrip(r)
+	if err == nil {
+		return resp, nil
+	}
+	var ua x509.UnknownAuthorityError
+	var he x509.HostnameError
+	switch {
+	case errors.As(err, &ua) && ua.Cert != nil:
+		return resp, caNotYetValid(ua.Cert, t.pool, t.cas, time.Now(), err)
+	case errors.As(err, &he):
+		return resp, fmt.Errorf("%w\n  The server's certificate does not cover the name in server_url: reissue it with that name "+
+			"(on the server: pmserver reissue-server-cert) or enroll with a server address the certificate covers", err)
+	}
+	return resp, err
 }
 
 type Agent struct {
@@ -250,7 +293,7 @@ var downloadIdleTimeout = 2 * time.Minute
 type slowInventory interface{ slowInventory() }
 
 func New(st *State, dir string, plat Platform, log *slog.Logger) (*Agent, error) {
-	hc, err := httpClient(st.path(dir, st.CAFile), st.path(dir, st.CertFile), st.path(dir, st.KeyFile))
+	hc, err := httpClient(st.path(dir, st.CAFile), st.path(dir, st.CertFile), st.path(dir, st.KeyFile), st.InsecureSkipHostnameCheck)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +396,7 @@ func Enroll(serverURL, token, caFile, dir string, pubKeys []string, rootPEM stri
 		}
 		st.CAFile = caName
 	}
-	hc, err := httpClient(caPath, "", "")
+	hc, err := httpClient(caPath, "", "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +528,7 @@ func (a *Agent) maybeRenew(ctx context.Context) error {
 	if err := writeFileAtomic(certPath, []byte(r.Certificate), 0o644); err != nil {
 		return err
 	}
-	hc, err := httpClient(a.st.path(a.dir, a.st.CAFile), certPath, keyPath)
+	hc, err := httpClient(a.st.path(a.dir, a.st.CAFile), certPath, keyPath, a.st.InsecureSkipHostnameCheck)
 	if err != nil {
 		return err
 	}
