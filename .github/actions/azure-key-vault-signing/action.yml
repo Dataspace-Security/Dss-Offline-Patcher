@@ -1,0 +1,75 @@
+# Prepares a job to sign with the company's EV code-signing certificate, whose
+# key is in Azure Key Vault (Premium, HSM-backed) and never leaves it:
+#
+#   - signs in to Azure with OIDC (azure/login): no client secret anywhere.
+#     The Entra app's federated credential names this repository and the
+#     job's environment (release-signing); the app holds "Key Vault Crypto
+#     User" and "Key Vault Certificate User" on that one vault and nothing else;
+#   - installs Java and jsign at a pinned version, refused unless its SHA-256
+#     matches (the same pin as Dataspace-One's signing action);
+#   - checks the CA's code-signing root is committed (packaging/certs), which
+#     pmserver check-agent-exe -roots needs to verify the signature on Linux.
+#
+# Copied from Dataspace-One (.github/actions/azure-key-vault-signing), where
+# the same certificate signed and Windows reported the signature Valid.
+name: Azure Key Vault signing setup
+description: Azure login (OIDC), Java and a verified jsign for signing with the EV certificate in Azure Key Vault.
+inputs:
+  client-id:
+    description: Entra application (client) ID with a federated credential for this repository.
+    required: true
+  tenant-id:
+    description: Entra tenant ID.
+    required: true
+  subscription-id:
+    description: Azure subscription that holds the vault.
+    required: true
+  verify-root:
+    description: The CA's code-signing root (PEM), relative to the repository.
+    required: false
+    default: packaging/certs/sslcom-code-signing-root.pem
+runs:
+  using: composite
+  steps:
+    - name: Check the CA's code-signing root is committed
+      shell: bash
+      env:
+        ROOT: ${{ inputs.verify-root }}
+      run: |
+        set -euo pipefail
+        root="$GITHUB_WORKSPACE/$ROOT"
+        if ! grep -q "BEGIN CERTIFICATE" "$root" 2>/dev/null; then
+          echo "::error::signing needs the CA's code-signing root at $ROOT (packaging/certs/README.md)"
+          exit 1
+        fi
+        echo "VERIFY_ROOT=$root" >>"$GITHUB_ENV"
+
+    - name: Azure login (OIDC)
+      uses: azure/login@v2
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
+
+    - name: Java for jsign
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "17"
+
+    - name: jsign, pinned and checked
+      shell: bash
+      env:
+        # Keep in step with Dataspace-One's .github/actions/azure-key-vault-signing.
+        JSIGN_VERSION: "7.6"
+        JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
+      run: |
+        set -euo pipefail
+        jar="$RUNNER_TEMP/jsign-$JSIGN_VERSION.jar"
+        curl -fsSL --retry 3 -o "$jar" \
+          "https://repo1.maven.org/maven2/net/jsign/jsign/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+        echo "$JSIGN_SHA256  $jar" | sha256sum -c --quiet - || {
+          echo "::error::jsign $JSIGN_VERSION does not match its pinned SHA-256"
+          exit 1
+        }
+        echo "JSIGN_JAR=$jar" >>"$GITHUB_ENV"

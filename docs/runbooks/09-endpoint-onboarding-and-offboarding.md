@@ -189,9 +189,38 @@ sign `pmagent.exe` itself, fully on-premises, with a code-signing certificate fr
    repairs the service.
 
 After each **upgrade** the agent is a new build: sign the new `pmagent.exe` and run the installer
-with `--agent-exe` again (it reminds you loudly until you do). The vendor's release build can also
-be signed (`make dist` with `SIGN_PFX`, see `scripts/dist.sh`); then the bank trusts the vendor
-instead and nothing needs signing on site.
+with `--agent-exe` again (it reminds you loudly until you do). Releases that ship the vendor-signed
+agent (next section) need nothing signed on site.
+
+### The vendor-signed agent (the company's EV certificate)
+
+Releases can ship `pmagent.exe` already signed by **DATASPACE SECURITY PRIVATE LIMITED** with the
+company's EV code-signing certificate (issued by SSL.com, publicly trusted by Windows). The bank
+then only trusts that publisher in its endpoint security; nothing is signed or installed on site,
+and the installer says so in its summary. A server that used to sign the agent itself
+(`--sign-agent`) keeps the vendor's signature, stops offering its own certificate, and the
+Windows installers no longer import it.
+
+How the vendor produces it (release PC; the private key never leaves Azure Key Vault):
+
+1. On GitHub, run **Actions → Sign the Windows agent** (`.github/workflows/sign-agent.yml`) on
+   the commit to be released. It builds `pmagent.exe` with `scripts/dist.sh` itself
+   (`AGENT_EXE_ONLY`, the toolchain `go.mod` pins), signs it in the `release-signing`
+   environment, checks it with `pmserver check-agent-exe -roots … -publisher … -timestamped`,
+   and has a Windows runner confirm `Get-AuthenticodeSignature` is **Valid** and timestamped.
+   It publishes nothing.
+2. Download the artifact `pmagent-<agent version>-signed` and save the file as
+   `~/.config/offpatch/signed-agent/pmagent-<agent version>.exe`. Keep it.
+3. `make dist` (or `scripts/dist.sh`) packs that file into the release, after proving it is
+   exactly the `pmagent.exe` it built, signed by that publisher, verifying to the committed
+   SSL.com root (`packaging/certs`) with a verified timestamp. Anything else is refused.
+   `REQUIRE_SIGNED_AGENT=1` refuses to build a release with an unsigned agent.
+
+Sign **once per agent version** and reuse the same file in every release of that version: the same
+agent version builds the same bytes, while signing again would add a new timestamp and change the
+file's hash, so the hash exceptions banks added would stop matching. A new agent version needs a
+new run of the workflow. PCs pick up the signed agent with the next agent version they upgrade to
+(runbook 08), or at once by re-running the enrollment command.
 
 ### Signing by the DSS Patcher server itself (automatic, offline, no purchased certificate)
 

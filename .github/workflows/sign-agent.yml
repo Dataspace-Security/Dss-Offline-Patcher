@@ -1,0 +1,175 @@
+# Signs pmagent.exe with the company's EV code-signing certificate
+# ("DATASPACE SECURITY PRIVATE LIMITED", SSL.com; the key is non-exportable in
+# Azure Key Vault) and checks the result on Windows. It publishes nothing: the
+# signed file is a short-lived artifact. Download it to the release PC once
+# per agent version, as ~/.config/offpatch/signed-agent/pmagent-<version>.exe,
+# and scripts/dist.sh packs it into every release of that agent version
+# (docs/runbooks/09-endpoint-onboarding-and-offboarding.md, "Signing the agent").
+#
+# The file it signs is built by scripts/dist.sh itself (AGENT_EXE_ONLY), with
+# the toolchain go.mod pins, so it is byte for byte the pmagent.exe a release
+# of this commit contains; dist.sh refuses the signed copy otherwise.
+#
+# It signs in the release-signing environment: its protection rules and the
+# Entra app's federated credential (repo:Dataspace-Security/Dss-Offline-Patcher
+# :environment:release-signing) decide who may use the certificate.
+name: Sign the Windows agent
+
+on:
+  workflow_dispatch:
+  # TEMPORARY, for the first test before this workflow is on main (a workflow
+  # that is not on main cannot be started by hand). Remove before merging.
+  push:
+    branches: [ci/ev-signing]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign-agent
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Build and sign pmagent.exe
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 30
+    outputs:
+      agent-version: ${{ steps.build.outputs.agent-version }}
+    env:
+      AZURE_KV_NAME: ${{ vars.AZURE_KV_NAME }}
+      AZURE_KV_CERT: ${{ vars.AZURE_KV_CERT }}
+      PUBLISHER: DATASPACE SECURITY PRIVATE LIMITED
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Signing preflight
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_KV_NAME AZURE_KV_CERT; do
+            [ -n "${!v:-}" ] || missing+=("$v")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::set these variables in the release-signing environment: ${missing[*]}"
+            exit 1
+          fi
+          [[ "$AZURE_KV_NAME" =~ ^[A-Za-z0-9-]{3,24}$ ]] || { echo "::error::AZURE_KV_NAME is not a vault name"; exit 1; }
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: The pinned Go toolchain
+        run: |
+          set -euo pipefail
+          tc=$(awk '/^toolchain /{print $2}' go.mod)
+          [ -n "$tc" ] || { echo "::error::go.mod pins no toolchain"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >>"$GITHUB_ENV"
+          GOTOOLCHAIN=$tc go version | grep -q " $tc " || { echo "::error::could not get $tc"; exit 1; }
+          GOTOOLCHAIN=$tc go version
+
+      - name: Build pmagent.exe (scripts/dist.sh, unsigned)
+        id: build
+        run: |
+          set -euo pipefail
+          ver=$(sed -n 's/^var Version = "\(.*\)"$/\1/p' internal/agent/agent.go | head -n 1)
+          [[ "$ver" =~ ^[0-9]+(\.[0-9]+){2}$ ]] || { echo "::error::agent version '$ver' not found"; exit 1; }
+          echo "agent-version=$ver" >>"$GITHUB_OUTPUT"
+          echo "AGENT_VERSION=$ver" >>"$GITHUB_ENV"
+          AGENT_EXE_ONLY="$RUNNER_TEMP/build/pmagent-unsigned.exe" scripts/dist.sh
+          sha256sum "$RUNNER_TEMP/build/pmagent-unsigned.exe"
+
+      - name: Azure Key Vault signing setup
+        uses: ./.github/actions/azure-key-vault-signing
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign with the EV certificate (Azure Key Vault)
+        run: |
+          set -euo pipefail
+          umask 077
+          token="$RUNNER_TEMP/kv-token"
+          trap 'rm -f "$token"' EXIT
+          az account get-access-token --resource https://vault.azure.net --query accessToken -o tsv >"$token"
+          [ -s "$token" ] || { echo "::error::no Azure access token for Key Vault"; exit 1; }
+          cp "$RUNNER_TEMP/build/pmagent-unsigned.exe" "$RUNNER_TEMP/build/pmagent.exe"
+          java -jar "$JSIGN_JAR" \
+            --storetype AZUREKEYVAULT \
+            --keystore "$AZURE_KV_NAME" \
+            --storepass "file:$token" \
+            --alias "$AZURE_KV_CERT" \
+            --alg SHA-256 \
+            --name "DSS Patcher Agent" \
+            --tsaurl http://ts.ssl.com --tsmode RFC3161 \
+            "$RUNNER_TEMP/build/pmagent.exe"
+
+      - name: Check it as scripts/dist.sh will
+        run: |
+          set -euo pipefail
+          go run ./cmd/pmserver check-agent-exe \
+            -built "$RUNNER_TEMP/build/pmagent-unsigned.exe" -signed "$RUNNER_TEMP/build/pmagent.exe" \
+            -roots "$VERIFY_ROOT" -publisher "$PUBLISHER" -timestamped | tee "$RUNNER_TEMP/build/check.txt"
+
+      - name: Package the signed file
+        run: |
+          set -euo pipefail
+          mkdir -p signed
+          cp "$RUNNER_TEMP/build/pmagent.exe" "signed/pmagent-$AGENT_VERSION.exe"
+          {
+            echo "pmagent $AGENT_VERSION for Windows, signed by .github/workflows/sign-agent.yml"
+            echo "commit:   $GITHUB_SHA ($GITHUB_REF_NAME)"
+            echo "run:      $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "unsigned: $(sha256sum "$RUNNER_TEMP/build/pmagent-unsigned.exe" | cut -d' ' -f1)"
+            echo "signed:   $(sha256sum "signed/pmagent-$AGENT_VERSION.exe" | cut -d' ' -f1)"
+            echo "check:    $(cat "$RUNNER_TEMP/build/check.txt")"
+            echo
+            echo "On the release PC: save pmagent-$AGENT_VERSION.exe as ~/.config/offpatch/signed-agent/pmagent-$AGENT_VERSION.exe"
+            echo "and keep it: every release of agent $AGENT_VERSION packs this same file (scripts/dist.sh)."
+          } >signed/SIGNATURE.txt
+          cat signed/SIGNATURE.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pmagent-${{ steps.build.outputs.agent-version }}-signed
+          path: signed/
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    name: Windows trusts it
+    needs: sign
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pmagent-${{ needs.sign.outputs.agent-version }}-signed
+          path: signed
+      - name: Get-AuthenticodeSignature, and the program runs
+        shell: pwsh
+        env:
+          AGENT_VERSION: ${{ needs.sign.outputs.agent-version }}
+        run: |
+          $f = Join-Path signed "pmagent-$env:AGENT_VERSION.exe"
+          $s = Get-AuthenticodeSignature $f
+          "$($s.Status) | $($s.SignerCertificate.Subject) | timestamp: $($s.TimeStamperCertificate.Subject)"
+          if ($s.Status -ne 'Valid') { throw "the signature is $($s.Status): $($s.StatusMessage)" }
+          if (-not $s.TimeStamperCertificate) { throw "the signature is not timestamped" }
+          if ($s.SignerCertificate.Subject -notmatch 'DATASPACE SECURITY PRIVATE LIMITED') { throw "unexpected signer $($s.SignerCertificate.Subject)" }
+          $v = & $f version 2>&1 | Out-String
+          "pmagent version: $v"
+          if ($v -notmatch [regex]::Escape($env:AGENT_VERSION)) { throw "pmagent.exe reports '$v', expected $env:AGENT_VERSION" }

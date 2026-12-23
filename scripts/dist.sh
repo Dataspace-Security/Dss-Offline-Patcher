@@ -14,8 +14,6 @@ VERSION=${VERSION:-$(git describe --tags --always 2>/dev/null || echo dev)}
 # local agent that has self-upgraded past it).
 AGENT_VERSION=${AGENT_VERSION:-$(sed -n 's/^var Version = "\(.*\)"$/\1/p' internal/agent/agent.go | head -n 1)}
 [ -n "$AGENT_VERSION" ] || { echo "cannot determine AGENT_VERSION" >&2; exit 1; }
-[ -f web/dist/index.html ] || { echo "web/dist missing: run 'make ui' first" >&2; exit 1; }
-
 export CGO_ENABLED=0
 ldflags="-s -w -X offpatch/internal/agent.Version=$AGENT_VERSION -X offpatch/internal/server.Version=$VERSION"
 build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ldflags" -o "$3" "./cmd/$4"; }
@@ -57,16 +55,70 @@ sign_exe() {
   echo "signed $(basename "$1") with $(basename "$SIGN_PFX")"
 }
 
+# build_agent_exe OUT: pmagent.exe for Windows amd64, with its publisher, product and version
+# information, manifest and icon (without them an unsigned agent looks anonymous to antivirus
+# machine-learning engines, RCA 2026-12-02). The one place pmagent.exe is built: the release below
+# and the signing workflow (AGENT_EXE_ONLY) both call it, so the file the workflow signs is the
+# very program this script builds.
+build_agent_exe() {
+  go run ./scripts/winres -version "$AGENT_VERSION" -dir cmd/pmagent
+  build_agent windows amd64 "$1"
+  rm -f cmd/pmagent/rsrc_windows_*.syso
+}
+
+# AGENT_EXE_ONLY=FILE: build only pmagent.exe (unsigned) into FILE and stop. Used by
+# .github/workflows/sign-agent.yml, which signs it with the company's EV certificate.
+if [ -n "${AGENT_EXE_ONLY:-}" ]; then
+  trap 'rm -f cmd/pmagent/rsrc_windows_*.syso' EXIT
+  mkdir -p "$(dirname "$AGENT_EXE_ONLY")"
+  build_agent_exe "$AGENT_EXE_ONLY"
+  echo "$AGENT_EXE_ONLY: pmagent $AGENT_VERSION for Windows, unsigned"
+  exit 0
+fi
+
+[ -f web/dist/index.html ] || { echo "web/dist missing: run 'make ui' first" >&2; exit 1; }
+
+# The vendor-signed agent: pmagent.exe signed with the company's EV certificate by
+# .github/workflows/sign-agent.yml (the key never leaves Azure Key Vault, so it cannot be signed
+# here). Download the workflow's artifact once per agent version and keep it:
+#   ~/.config/offpatch/signed-agent/pmagent-<agent version>.exe   (or SIGNED_AGENT_EXE=FILE)
+# Every release of that agent version packs the same signed file. Signing again would give it a
+# new timestamp and new bytes, and the hash exceptions banks add for the agent would stop matching.
+# The file is packed only when it is exactly the pmagent.exe built below, signed by
+# $AGENT_PUBLISHER, with a signature that verifies to the committed root and a verified timestamp.
+# REQUIRE_SIGNED_AGENT=1 refuses to build a release with an unsigned agent.
+AGENT_PUBLISHER=${AGENT_PUBLISHER:-DATASPACE SECURITY PRIVATE LIMITED}
+SIGNED_AGENT_DIR=${SIGNED_AGENT_DIR:-$HOME/.config/offpatch/signed-agent}
+SIGNED_AGENT_EXE=${SIGNED_AGENT_EXE:-}
+if [ -z "$SIGNED_AGENT_EXE" ] && [ -f "$SIGNED_AGENT_DIR/pmagent-$AGENT_VERSION.exe" ]; then
+  SIGNED_AGENT_EXE=$SIGNED_AGENT_DIR/pmagent-$AGENT_VERSION.exe
+fi
+if [ -n "$SIGNED_AGENT_EXE" ]; then
+  [ -z "${SIGN_PFX:-}" ] || { echo "SIGN_PFX and a vendor-signed agent ($SIGNED_AGENT_EXE) are both set: use one" >&2; exit 1; }
+  [ -f "$SIGNED_AGENT_EXE" ] || { echo "SIGNED_AGENT_EXE=$SIGNED_AGENT_EXE does not exist" >&2; exit 1; }
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"; rm -f cmd/pmagent/rsrc_windows_*.syso' EXIT
 agents="$work/agent-dist"
 mkdir -p "$agents" dist
-# Publisher, product and version information, manifest and icon in pmagent.exe: without them an
-# unsigned agent looks anonymous to antivirus machine-learning engines (RCA 2026-12-02).
-go run ./scripts/winres -version "$AGENT_VERSION" -dir cmd/pmagent
-build_agent windows amd64 "$agents/pmagent.exe"
-rm -f cmd/pmagent/rsrc_windows_*.syso
-sign_exe "$agents/pmagent.exe"
+build_agent_exe "$agents/pmagent.exe"
+if [ -n "$SIGNED_AGENT_EXE" ]; then
+  checked=$(go run ./cmd/pmserver check-agent-exe -built "$agents/pmagent.exe" -signed "$SIGNED_AGENT_EXE" \
+    -roots packaging/certs/sslcom-code-signing-root.pem -publisher "$AGENT_PUBLISHER" -timestamped 2>&1) || {
+    echo "the vendor-signed agent $SIGNED_AGENT_EXE is refused: $checked" >&2
+    echo "Sign this agent version ($AGENT_VERSION) with .github/workflows/sign-agent.yml from this commit." >&2
+    exit 1
+  }
+  cp -f "$SIGNED_AGENT_EXE" "$agents/pmagent.exe"
+  echo "pmagent.exe: $checked"
+elif [ "${REQUIRE_SIGNED_AGENT:-0}" = 1 ] && [ -z "${SIGN_PFX:-}" ]; then
+  echo "REQUIRE_SIGNED_AGENT=1, but there is no signed pmagent.exe for agent $AGENT_VERSION ($SIGNED_AGENT_DIR/pmagent-$AGENT_VERSION.exe)" >&2
+  exit 1
+else
+  sign_exe "$agents/pmagent.exe"
+  [ -n "${SIGN_PFX:-}" ] || echo "WARNING: pmagent.exe is UNSIGNED (no $SIGNED_AGENT_DIR/pmagent-$AGENT_VERSION.exe): sign it with .github/workflows/sign-agent.yml" >&2
+fi
 build_agent linux amd64 "$agents/pmagent-linux-amd64"
 build_agent linux arm64 "$agents/pmagent-linux-arm64"
 build_agent darwin arm64 "$agents/pmagent-macos-arm64"

@@ -149,6 +149,7 @@ CA_FP_BEFORE="" CA_START_BEFORE=0 CA_REPLACED=0   # a future-dated CA replaced b
 AGENT_EXE_IN="" SIGNED_AGENT=0 WANT_SIGNED=0       # --agent-exe: bank-signed pmagent.exe for the PCs
 SIGN_AGENT_IN="" SERVER_SIGNED=0                   # --sign-agent / --no-sign-agent: this server signs pmagent.exe
 SIGN_THUMB=""                                      # thumbprint of this server's agent-signing certificate
+STAGED_SIGNER=""                                   # signer of the release's pmagent.exe (vendor EV signature)
 
 PREFIX=/opt/offpatch                 # binaries
 ETC=/etc/offpatch                    # config, PKI, keys
@@ -2437,6 +2438,13 @@ PY
     rm -f "$SRC"/cmd/pmagent/rsrc_windows_*.syso
     [ $rc = 0 ] || die "could not build the agent binaries"
   fi
+  # A release built with the vendor's signature (the company's EV certificate, scripts/dist.sh)
+  # ships pmagent.exe already signed by a publicly trusted publisher: nothing to sign here, and no
+  # certificate of this server to offer or to install on the PCs. (Comparing the file with itself
+  # proves only that it carries a signature; Windows verifies it on each PC.)
+  if out=$("$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$STAGE/agent-dist/pmagent.exe" 2>/dev/null); then
+    STAGED_SIGNER=${out#same program as the built pmagent.exe, signed by }
+  fi
   # Once the bank has signed pmagent.exe (--agent-exe), every later run keeps offering a signed copy
   # or says loudly that it cannot (a new release needs signing again).
   WANT_SIGNED=$(state_get SIGNED_AGENT_WANTED); WANT_SIGNED=${WANT_SIGNED:-0}
@@ -2454,6 +2462,8 @@ PY
     cp -f "$SRV_DATA/agent-dist/pmagent.exe" "$STAGE/agent-dist/pmagent.exe"
     SIGNED_AGENT=1
     ok "Windows agent for the PCs: keeping the bank-signed copy"
+  elif [ -n "$STAGED_SIGNER" ]; then
+    ok "Windows agent for the PCs: signed in the release by $STAGED_SIGNER"
   elif [ "$WANT_SIGNED" = 1 ] && [ "$SIGN_AGENT" != 1 ]; then
     banner "The PCs used to get a bank-signed pmagent.exe; this release ($AGENT_VER) is offered UNSIGNED, so endpoint" \
            "security may block it. Download pmagent.exe from the console (Agent setup), sign it (runbook 09) and run" \
@@ -2462,7 +2472,7 @@ PY
   # --sign-agent: this server signs pmagent.exe with its own code-signing-only certificate (created
   # once; the key stays with root, the running pmserver never reads it). The result is verified with
   # that certificate and proven to be exactly the built program before it is offered.
-  if [ "$SIGN_AGENT" = 1 ] && [ $SIGNED_AGENT = 0 ]; then
+  if [ "$SIGN_AGENT" = 1 ] && [ $SIGNED_AGENT = 0 ] && [ -z "$STAGED_SIGNER" ]; then
     if [ ! -f "$CODESIGN_DIR/agent-signing.key" ]; then
       sign_name="DSS Patcher Agent ($(cfg_get server_name 2>/dev/null || true))"
       [ "$sign_name" != "DSS Patcher Agent ()" ] || sign_name="DSS Patcher Agent ($(hostname -f 2>/dev/null || hostname))"
@@ -2481,8 +2491,11 @@ PY
     esac
     install -m 0644 "$CODESIGN_DIR/agent-signing.cer" "$STAGE/agent-dist/$SIGN_CER_NAME"
     SIGN_THUMB=$("$STAGE/pmserver" agent-signing-key -dir "$CODESIGN_DIR" | awk '/^thumbprint:/{print $2}')
-  elif [ "$SIGN_AGENT" != 1 ]; then
-    as_user "$SVC_USER" rm -f -- "$SRV_DATA/agent-dist/$SIGN_CER_NAME"   # --no-sign-agent: no longer offered
+  else
+    # This server does not sign the agent (--no-sign-agent, a bank-signed copy, or the vendor's
+    # signature in the release): its certificate is no longer offered (the console and the
+    # Windows installers would otherwise show or import a certificate no file is signed with).
+    as_user "$SVC_USER" rm -f -- "$SRV_DATA/agent-dist/$SIGN_CER_NAME"
   fi
   chmod 0644 "$STAGE/agent-dist/"*
   as_user "$SVC_USER" cp -f --remove-destination "$STAGE/agent-dist/"* "$SRV_DATA/agent-dist/" \
@@ -3091,7 +3104,13 @@ if [ "$ROLE" = acquisition ]; then
                   carry root.pub to the server (--root-pubkey) and agents (runbook 02 A2)
 EOF
 fi
-if [ $SERVER_SIGNED = 1 ] || { [ "$SIGN_AGENT" = 1 ] && [ -n "$SIGN_THUMB" ]; }; then
+if [ -n "$STAGED_SIGNER" ] && [ $SIGNED_AGENT = 0 ]; then
+  cat <<EOF
+  Agent signing:  pmagent.exe is signed by $STAGED_SIGNER
+                  (the vendor's certificate, which Windows trusts): nothing to install on the PCs.
+                  Trust that publisher in the endpoint security (runbook 09).
+EOF
+elif [ $SERVER_SIGNED = 1 ] || { [ "$SIGN_AGENT" = 1 ] && [ -n "$SIGN_THUMB" ]; }; then
   cat <<EOF
   Agent signing:  pmagent.exe is signed by this server (certificate thumbprint $SIGN_THUMB).
                   Once, the bank's IT makes the PCs trust it: console -> Agent setup -> download

@@ -66,6 +66,21 @@ func TestAgentBuildIsPinned(t *testing.T) {
 		}
 	}
 
+	// .github/workflows/sign-agent.yml signs pmagent.exe for the release; dist.sh
+	// packs that copy only if it is the very program dist.sh builds. So the
+	// workflow must build it through dist.sh (AGENT_EXE_ONLY) and never with
+	// its own go build, which would drift from build_agent().
+	if !strings.Contains(dist, "AGENT_EXE_ONLY") || !regexp.MustCompile(`(?m)^build_agent_exe\(\)`).MatchString(dist) {
+		t.Error("scripts/dist.sh must build pmagent.exe in build_agent_exe() and offer AGENT_EXE_ONLY to the signing workflow")
+	}
+	wf := read(".github/workflows/sign-agent.yml")
+	if !strings.Contains(wf, "AGENT_EXE_ONLY=") || !strings.Contains(wf, "scripts/dist.sh") {
+		t.Error("sign-agent.yml must build pmagent.exe with AGENT_EXE_ONLY=... scripts/dist.sh")
+	}
+	if regexp.MustCompile(`go build[^\n]*cmd/pmagent`).MatchString(wf) {
+		t.Error("sign-agent.yml builds pmagent itself; it must use scripts/dist.sh (AGENT_EXE_ONLY)")
+	}
+
 	// go.mod: the toolchain, the last thing that can change the bytes.
 	if !regexp.MustCompile(`(?m)^toolchain go1\.\d+(\.\d+)?$`).MatchString(read("go.mod")) {
 		t.Error("go.mod must pin a toolchain, or a new Go release changes the agent on its own")
