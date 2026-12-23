@@ -58,18 +58,25 @@ quarantine, approval, staged deployment, verification.
 
 ## Steps
 
-1. **Build the binaries with the version stamped in.** The version must be in the binary, otherwise
-   the agent keeps reporting the old version and the target never verifies.
+1. **Take the binaries from the release, not from a separate build.** Use the agent binaries of
+   the release tarball that carries this agent version (`scripts/dist.sh`):
+   `bin/agent-dist/pmagent.exe` (Windows x64, **signed with the company's EV certificate**),
+   `pmagent-linux-amd64`, `pmagent-linux-arm64`, `pmagent-macos-arm64`. They are the very files new
+   PCs get from the console, so every PC runs the same signed program, hash exceptions banks added
+   keep matching, and the version is stamped in.
 
    ```bash
-   make release VERSION=1.2.0      # all platforms, -X offpatch/internal/agent.Version=1.2.0
-   # or one platform:
-   GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X offpatch/internal/agent.Version=1.2.0" \
-     -o pmagent-1.2.0-windows-amd64.exe ./cmd/pmagent
-   ./dist/release/pmagent-1.2.0-linux-amd64 version   # prints 1.2.0
+   tar xzf offpatch-<release>-linux-amd64.tar.gz
+   cd offpatch-<release>-linux-amd64
+   cat AGENT_VERSION                                  # e.g. 1.2.0: the package version below
+   ./bin/linux-amd64/pmserver check-agent-exe -built bin/agent-dist/pmagent.exe -signed bin/agent-dist/pmagent.exe
+                                                      # prints the publisher: the file is signed
    ```
 
-   Sign the Windows binary with your code-signing certificate if your policy requires it.
+   Do not rebuild the agent for the package (`make release`, `go build`): another build is a
+   different, unsigned file (different flags, no version resource), which endpoint security sees as
+   a new unknown program. A new agent version is signed once with the `Sign the Windows agent`
+   workflow before its first release (runbook 09, "The vendor-signed agent").
 2. **Write one spec entry per OS/arch** (each package carries one binary):
 
    ```json
@@ -77,11 +84,11 @@ quarantine, approval, staged deployment, verification.
     {"package_id": "offpatch-agent-1.2.0-windows-x64", "title": "offpatch agent 1.2.0 (Windows x64)",
      "vendor": "offpatch", "kind": "agent", "version": "1.2.0", "severity": "important",
      "release_date": "2026-11-20", "applicability": {"os": "windows", "arch": "x64"},
-     "path": "agent/pmagent-1.2.0-windows-amd64.exe"},
+     "path": "agent/pmagent.exe"},
     {"package_id": "offpatch-agent-1.2.0-linux-x64", "title": "offpatch agent 1.2.0 (Linux x64)",
      "vendor": "offpatch", "kind": "agent", "version": "1.2.0", "severity": "important",
      "release_date": "2026-11-20", "applicability": {"os": "linux", "arch": "x64"},
-     "path": "agent/pmagent-1.2.0-linux-amd64"}
+     "path": "agent/pmagent-linux-amd64"}
    ]
    ```
 

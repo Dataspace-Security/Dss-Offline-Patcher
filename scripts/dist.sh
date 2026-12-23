@@ -6,7 +6,12 @@
 # SHA256SUMS. On the target: tar xzf …; cd offpatch-*; sudo ./install-ubuntu.sh --role <role>
 # The console (web/dist) must be built first (`make ui`); it is embedded in pmserver.
 set -euo pipefail
+# AGENT_EXE_ONLY (below) is a path the caller gave relative to where it runs: anchor it before the cd.
+case "${AGENT_EXE_ONLY:-}" in ""|/*) ;; *) AGENT_EXE_ONLY=$PWD/$AGENT_EXE_ONLY ;; esac
 cd "$(dirname "$0")/.."
+# The release keys and the signed agent are looked up under $HOME (set -u: a cron job or sudo -i
+# without HOME would otherwise stop with "unbound variable").
+export HOME=${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}
 VERSION=${VERSION:-$(tr -d ' \r\n' < VERSION 2>/dev/null)}
 VERSION=${VERSION:-$(git describe --tags --always 2>/dev/null || echo dev)}
 # Agent version: AGENT_VERSION env, else the default compiled into internal/agent (var Version).

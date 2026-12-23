@@ -2444,6 +2444,10 @@ PY
   # proves only that it carries a signature; Windows verifies it on each PC.)
   if out=$("$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$STAGE/agent-dist/pmagent.exe" 2>/dev/null); then
     STAGED_SIGNER=${out#same program as the built pmagent.exe, signed by }
+    # The publisher as people know it: the subject's organization (O=), else its common name.
+    pub=$(printf '%s\n' "$STAGED_SIGNER" | tr ',' '\n' | sed -n 's/^O=//p' | head -n 1)
+    [ -n "$pub" ] || pub=$(printf '%s\n' "$STAGED_SIGNER" | tr ',' '\n' | sed -n 's/^CN=//p' | head -n 1)
+    STAGED_SIGNER=${pub:-$STAGED_SIGNER}
   fi
   # Once the bank has signed pmagent.exe (--agent-exe), every later run keeps offering a signed copy
   # or says loudly that it cannot (a new release needs signing again).

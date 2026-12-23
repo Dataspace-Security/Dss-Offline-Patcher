@@ -10,6 +10,9 @@
 # the toolchain go.mod pins, so it is byte for byte the pmagent.exe a release
 # of this commit contains; dist.sh refuses the signed copy otherwise.
 #
+# Third-party actions are pinned to full commit SHAs (the job can sign with
+# the company's key); update them deliberately, checking the tag they name.
+#
 # It signs in the release-signing environment: its protection rules and the
 # Entra app's federated credential (repo:Dataspace-Security/Dss-Offline-Patcher
 # :environment:release-signing) decide who may use the certificate.
@@ -41,7 +44,7 @@ jobs:
       AZURE_KV_CERT: ${{ vars.AZURE_KV_CERT }}
       PUBLISHER: DATASPACE SECURITY PRIVATE LIMITED
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -62,10 +65,13 @@ jobs:
           fi
           [[ "$AZURE_KV_NAME" =~ ^[A-Za-z0-9-]{3,24}$ ]] || { echo "::error::AZURE_KV_NAME is not a vault name"; exit 1; }
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-          cache: true
+          # No cache in the job that signs: what gets signed is built only from
+          # this commit's sources and the pinned toolchain, never from objects
+          # an earlier run left in a shared cache.
+          cache: false
 
       - name: The pinned Go toolchain
         run: |
@@ -138,7 +144,7 @@ jobs:
           } >signed/SIGNATURE.txt
           cat signed/SIGNATURE.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pmagent-${{ steps.build.outputs.agent-version }}-signed
           path: signed/
@@ -151,7 +157,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pmagent-${{ needs.sign.outputs.agent-version }}-signed
           path: signed

@@ -219,8 +219,9 @@ How the vendor produces it (release PC; the private key never leaves Azure Key V
 Sign **once per agent version** and reuse the same file in every release of that version: the same
 agent version builds the same bytes, while signing again would add a new timestamp and change the
 file's hash, so the hash exceptions banks added would stop matching. A new agent version needs a
-new run of the workflow. PCs pick up the signed agent with the next agent version they upgrade to
-(runbook 08), or at once by re-running the enrollment command.
+new run of the workflow. New PCs, and PCs where the enrollment command is run again, get the signed
+agent at once. PCs already enrolled get it through an agent upgrade (runbook 08) whose package is
+the release's signed `bin/agent-dist/pmagent.exe`, never a separate build.
 
 ### Signing by the DSS Patcher server itself (automatic, offline, no purchased certificate)
 

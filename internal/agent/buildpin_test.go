@@ -80,6 +80,22 @@ func TestAgentBuildIsPinned(t *testing.T) {
 	if regexp.MustCompile(`go build[^\n]*cmd/pmagent`).MatchString(wf) {
 		t.Error("sign-agent.yml builds pmagent itself; it must use scripts/dist.sh (AGENT_EXE_ONLY)")
 	}
+	// The job that can sign with the company's key builds from this commit only
+	// (no restored build cache) and runs third-party actions by commit SHA.
+	if regexp.MustCompile(`(?m)^\s*cache:\s*true`).MatchString(wf) {
+		t.Error("sign-agent.yml must not restore a build cache in the signing job (cache: false)")
+	}
+	action := read(".github/actions/azure-key-vault-signing/action.yml")
+	for _, src := range []string{wf, action} {
+		for _, m := range regexp.MustCompile(`(?m)^\s*-?\s*uses:\s*(\S+)`).FindAllStringSubmatch(src, -1) {
+			if strings.HasPrefix(m[1], "./") {
+				continue
+			}
+			if !regexp.MustCompile(`@[0-9a-f]{40}$`).MatchString(m[1]) {
+				t.Errorf("signing workflow action %s is not pinned to a commit SHA", m[1])
+			}
+		}
+	}
 
 	// go.mod: the toolchain, the last thing that can change the bytes.
 	if !regexp.MustCompile(`(?m)^toolchain go1\.\d+(\.\d+)?$`).MatchString(read("go.mod")) {
