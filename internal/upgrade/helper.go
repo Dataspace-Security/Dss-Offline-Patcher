@@ -614,6 +614,10 @@ func (h *Helper) do(ctx context.Context, url, accept string) (*http.Response, er
 // or regular file under top/; links, devices, absolute paths and ".." are
 // refused.
 func unpack(tgz, dst, top string) error {
+	root, err := filepath.Abs(dst)
+	if err != nil {
+		return err
+	}
 	f, err := os.Open(tgz)
 	if err != nil {
 		return err
@@ -640,7 +644,16 @@ func unpack(tgz, dst, top string) error {
 		if path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") || (name != top && !strings.HasPrefix(name, top+"/")) {
 			return fmt.Errorf("unexpected path %q in the release", hd.Name)
 		}
-		p := filepath.Join(dst, filepath.FromSlash(name))
+		// Zip Slip: whatever the checks above let through, the target must
+		// be inside dst.
+		rel := filepath.FromSlash(name)
+		if !filepath.IsLocal(rel) {
+			return fmt.Errorf("unexpected path %q in the release", hd.Name)
+		}
+		p := filepath.Join(root, rel)
+		if r, err := filepath.Rel(root, p); err != nil || !filepath.IsLocal(r) || !strings.HasPrefix(p, root+string(filepath.Separator)) {
+			return fmt.Errorf("path %q in the release leaves the destination directory", hd.Name)
+		}
 		switch hd.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(p, 0o755); err != nil {

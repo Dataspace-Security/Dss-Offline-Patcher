@@ -80,6 +80,7 @@ type Config struct {
 	AcquisitionRequestsDir  string              `json:"acquisition_requests_dir"`
 	PatchDeadlines          map[string]Duration `json:"patch_deadlines"`
 	Notify                  *NotifyConfig       `json:"notify"`
+	NotifyFileDirs          []string            `json:"notify_file_dirs,omitempty"` // see notifyFileDirs
 	MetricsToken            string              `json:"metrics_token"`
 	AlertSweepEvery         Duration            `json:"alert_sweep_interval"`
 	IntakeMaxBundlesPerHour int                 `json:"intake_max_bundles_per_hour"`
@@ -286,6 +287,12 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		c.AcquisitionRequestsDir = filepath.Clean(c.AcquisitionRequestsDir)
 	}
+	for i, d := range c.NotifyFileDirs {
+		if d == "" {
+			return nil, fmt.Errorf("config: notify_file_dirs: empty directory")
+		}
+		c.NotifyFileDirs[i] = c.abs(d)
+	}
 	switch c.DeploymentMode {
 	case "", DeploymentSingleServer, DeploymentTwoMachine:
 	default:
@@ -349,6 +356,20 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// notifyFileDirs: where a notification CA file set in the console may be
+// (notify_file_dirs, else the directory of pmserver.json).
+func (c *Config) notifyFileDirs() []string {
+	if len(c.NotifyFileDirs) > 0 {
+		return c.NotifyFileDirs
+	}
+	if c.dir != "" {
+		if d, err := filepath.Abs(c.dir); err == nil {
+			return []string{d}
+		}
+	}
+	return nil
 }
 
 func (c *Config) abs(p string) string {

@@ -41,6 +41,11 @@ type Ev struct {
 
 const genesis = "0000000000000000000000000000000000000000000000000000000000000000"
 
+// chainHash links an audit event to the one before it (tamper evidence).
+// It is not a password or secret hash: the hashed fields are stored in clear
+// next to it, and SHA-256 is deliberately unkeyed so an auditor can verify
+// an export offline (auditexport); exported checkpoints are signed with the
+// Ed25519 audit-signing key, which is what stops a rewritten chain.
 func chainHash(prev string, e AuditEvent) string {
 	h := sha256.New()
 	for _, f := range []string{prev, strconv.FormatInt(e.Seq, 10), e.TS, e.Actor, e.Action, e.ObjectType, e.ObjectID, e.Outcome, e.PackageID, string(e.Details)} {

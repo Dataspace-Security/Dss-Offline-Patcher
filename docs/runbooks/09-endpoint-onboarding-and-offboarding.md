@@ -20,6 +20,12 @@ certificate, and retire them cleanly when they leave.
   internal CA, valid **365 days**. Over `http://` (lab mode only) it receives a bearer secret.
 - The agent pins the bundle signing key(s) given with `-pubkey`, the server CA from `-ca`, and the
   root key from `-root-pubkey`. All are stored in `agent.json` in the state directory.
+- The agent verifies the server certificate against the pinned CA **and** the host name in the
+  server URL (the name or IP must be in the server certificate; if not, reissue it with that name:
+  `pmserver reissue-server-cert`). Escape hatch for an already-enrolled endpoint whose server URL
+  the certificate does not cover, until the certificate is reissued: set
+  `"insecure_skip_hostname_check": true` in its `agent.json` (the certificate must still be issued
+  by the pinned CA; only the name check is skipped). Off by default; remove it after the reissue.
 - The agent renews its certificate automatically during the last 30 days, at check-in
   (`endpoint.cert_renewed`). The old certificate stops working immediately. If a certificate is
   within 14 days of expiry and not renewed (agent not checking in), the server raises a

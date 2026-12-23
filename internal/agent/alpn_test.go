@@ -13,7 +13,7 @@ import (
 // must offer http/1.1 as well: the server never negotiates dss-agent/1
 // itself, and a client offering only protocols the server lacks is refused.
 func TestAgentOffersALPN(t *testing.T) {
-	hc, err := httpClient("", "", "")
+	hc, err := httpClient("", "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

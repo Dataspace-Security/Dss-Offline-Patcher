@@ -43,7 +43,7 @@ func TestCertNotYetValidExplained(t *testing.T) {
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
 	os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o644)
 
-	hc, err := httpClient(caFile, "", "")
+	hc, err := httpClient(caFile, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestCANotYetValidExplained(t *testing.T) {
 	defer srv.Close()
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
 	os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o644)
-	hc, err := httpClient(caFile, "", "")
+	hc, err := httpClient(caFile, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package acquire
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -75,10 +76,13 @@ func exeFields(m map[string]any) (sw WingetSwitches, success []int, codes []Wing
 }
 
 // parseExitCode reads a winget return code (int32 range, or a DWORD).
+// The value is range-checked against both that range and the platform's
+// int before the conversion (a DWORD above MaxInt32 does not fit a 32-bit
+// int), so the conversion can never truncate or wrap.
 func parseExitCode(s string) (int, error) {
 	s = strings.TrimSpace(s)
 	v, err := strconv.ParseInt(s, 0, 64)
-	if err != nil || v < -(1<<31) || v > 1<<32-1 {
+	if err != nil || v < math.MinInt32 || v > math.MaxUint32 || v < math.MinInt || v > math.MaxInt {
 		return 0, fmt.Errorf("return code %q invalid", s)
 	}
 	return int(v), nil

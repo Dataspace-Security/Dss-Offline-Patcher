@@ -609,7 +609,7 @@ func TestNotifyFileTokenWithoutMFAKey(t *testing.T) {
 	if err != nil || src != notifyFromFile || cur.Webhook.Token != "file-token" {
 		t.Fatalf("file settings: %v %s %+v", err, src, cur.Webhook)
 	}
-	set, changed, err := settingsOf(viewOf(cur), cur)
+	set, changed, err := settingsOf(viewOf(cur), cur, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

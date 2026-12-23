@@ -92,6 +92,14 @@ func ParseSetupCode(s string) (SetupCode, error) {
 // SetupClient returns an HTTP client that trusts only a server whose
 // certificate chain ends in the CA with the code's fingerprint (sent by the
 // server in its chain) and that is valid for the URL's host.
+//
+// Certificate verification is not disabled here: the private CA is not known
+// before the handshake (the setup code carries only its SHA-256), so
+// crypto/tls's built-in check against fixed roots is replaced by
+// VerifyConnection, which runs on every handshake (resumed ones included)
+// and fails it unless verifyPinned accepts the chain: the pinned CA by
+// fingerprint, then the standard x509 chain, validity and host name checks
+// against that CA alone. There is no unpinned or "insecure" mode.
 func SetupClient(c SetupCode) (*http.Client, error) {
 	u, err := url.Parse(c.ServerURL)
 	if err != nil {
@@ -108,7 +116,7 @@ func SetupClient(c SetupCode) (*http.Client, error) {
 			// The agent protocol: on a server with a public console name the
 			// internal (pinned) certificate is served only to agents.
 			NextProtos:         []string{pki.AgentALPN, "http/1.1"},
-			InsecureSkipVerify: true, // replaced by VerifyConnection: pinned CA, then normal chain and name checks
+			InsecureSkipVerify: true, // pinned-CA verification below replaces the fixed-roots check; it is never skipped
 			VerifyConnection: func(cs tls.ConnectionState) error {
 				return verifyPinned(cs.PeerCertificates, want, host)
 			},
