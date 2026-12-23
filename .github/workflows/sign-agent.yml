@@ -17,10 +17,6 @@ name: Sign the Windows agent
 
 on:
   workflow_dispatch:
-  # TEMPORARY, for the first test before this workflow is on main (a workflow
-  # that is not on main cannot be started by hand). Remove before merging.
-  push:
-    branches: [ci/ev-signing]
 
 permissions:
   contents: read
