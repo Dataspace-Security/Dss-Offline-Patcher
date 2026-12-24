@@ -902,8 +902,51 @@ func (s *Store) setVerified(tx *sql.Tx, t Target, why, evidence string) error {
 	if err := s.setTarget(tx, "system:verifier", t, "verified", withEvidence(why, evidence), t.ExitCode, 0); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE targets SET evidence=? WHERE deployment_id=? AND endpoint_id=?`, evidence, t.DeploymentID, t.EndpointID)
-	return err
+	if _, err := tx.Exec(`UPDATE targets SET evidence=? WHERE deployment_id=? AND endpoint_id=?`, evidence, t.DeploymentID, t.EndpointID); err != nil {
+		return err
+	}
+	return s.endExceptionOnInstall(tx, t.EndpointID, t.PackageID)
+}
+
+// endExceptionOnInstall closes any active, package-specific exception for this
+// (endpoint, package) once the package is verified installed: the risk the
+// exception formally accepted (the machine going unpatched) no longer exists,
+// so a stale exception must not keep dominating the endpoint's status or
+// sending later deployments of the package straight to "exception" (DSSONE-13).
+// Blanket exceptions (no package) are a wider control and are left untouched,
+// and the record is kept (revoked, with a reason) as audit evidence rather
+// than deleted. This never installs against an active exception; it only ends
+// one the inventory has already made moot.
+func (s *Store) endExceptionOnInstall(tx *sql.Tx, endpointID, packageID string) error {
+	if packageID == "" {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT exception_id FROM exceptions WHERE endpoint_id=? AND package_id=? AND revoked=0 AND expires_at > ?`,
+		endpointID, packageID, s.now())
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	const reason = "ended automatically: package verified installed"
+	for _, id := range ids {
+		if _, err := tx.Exec(`UPDATE exceptions SET revoked=1, revoked_reason=? WHERE exception_id=?`, reason, id); err != nil {
+			return err
+		}
+		if err := s.audit(tx, Ev{Actor: "system:verifier", Action: "exception.revoked", ObjectType: "exception", ObjectID: id, PackageID: packageID,
+			Details: map[string]any{"endpoint_id": endpointID, "reason": reason}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) setTarget(tx *sql.Tx, actor string, t Target, state, detail string, exitCode int, attemptsDelta int) error {

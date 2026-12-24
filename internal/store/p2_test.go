@@ -491,3 +491,53 @@ func TestCompliancePendingRestart(t *testing.T) {
 		}
 	}
 }
+
+// DSSONE-13: a package-specific exception ends by itself once that package is
+// verified installed, so a stale exception stops dominating status and sending
+// later deployments straight to "exception". The record is kept as audit
+// evidence (revoked, with a reason). A wider blanket exception is left intact,
+// and nothing is ever installed against an active exception.
+func TestExceptionEndsOnceInstalled(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	exp := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	addPackage(t, s, Package{PackageID: "Acme-3.0", Kind: "msi", Version: "3.0.0", PackageName: "Acme App", ProductCode: "{A}"})
+	addEndpoint(t, s, "e-1", []string{"pilot"}, []InventoryItem{{Kind: "product", ID: "{A}", Name: "Acme App", Version: "2.5.0"}})
+
+	spec, err := s.CreateException(ctx, "user:alice", NewException{EndpointID: "e-1", PackageID: "Acme-3.0", Owner: "ops",
+		Reason: "LOB app breaks on 3.0", CompensatingControls: "isolated VLAN", ExpiresAt: exp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blanket, err := s.CreateException(ctx, "user:alice", NewException{EndpointID: "e-1", Owner: "ops",
+		Reason: "maintenance freeze", CompensatingControls: "monitored", ExpiresAt: exp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := createApproved(s, ctx, "user:otto", NewDeployment{PackageID: "Acme-3.0", Name: "acme", Rings: allRing, MaxFailurePct: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tg := targetOf(t, s, d.DeploymentID); tg.State != "exception" {
+		t.Fatalf("target under active exception: %s (%s)", tg.State, tg.Detail)
+	}
+	// The app is installed by other means; the endpoint now reports 3.0.0.
+	checkin(t, s, "e-1", []InventoryItem{{Kind: "product", ID: "{A}", Name: "Acme App", Version: "3.0.0"}}, false)
+	if tg := targetOf(t, s, d.DeploymentID); tg.State != "verified" {
+		t.Fatalf("after install: %s (%s), want verified", tg.State, tg.Detail)
+	}
+	byID := map[string]Exception{}
+	xs, err := s.ListExceptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range xs {
+		byID[x.ExceptionID] = x
+	}
+	if x := byID[spec.ExceptionID]; x.Active || !x.Revoked {
+		t.Fatalf("package exception should have ended as evidence: %+v", x)
+	}
+	if x := byID[blanket.ExceptionID]; !x.Active || x.Revoked {
+		t.Fatalf("blanket exception must stay active: %+v", x)
+	}
+}
