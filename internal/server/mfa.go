@@ -29,6 +29,11 @@ const (
 var mfaEnrollExempt = map[string]bool{"/api/me": true, "/api/auth/mfa/enroll/start": true, "/api/auth/mfa/enroll/confirm": true,
 	"/api/auth/logout": true, "/api/auth/password": true}
 
+// LoadMFAKey loads (or, on first use, creates) the MFA key at path, for CLI
+// commands that must decrypt or re-seal MFA secrets outside the running
+// server (e.g. rename-admin). Same semantics as the server's own startup load.
+func LoadMFAKey(path string) ([]byte, error) { return loadMFAKey(path) }
+
 // loadMFAKey reads the 32-byte key (64 hex characters) that encrypts MFA
 // secrets, creating it (0600) on first start.
 func loadMFAKey(path string) ([]byte, error) {
