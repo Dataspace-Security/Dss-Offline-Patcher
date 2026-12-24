@@ -41,12 +41,14 @@ type webhookView struct {
 }
 
 type notifySettingsView struct {
-	ConsoleURL  string       `json:"console_url"`
-	MinSeverity string       `json:"min_severity"`
-	Events      []string     `json:"events"`
-	Email       *emailView   `json:"email,omitempty"`
-	SMS         *smsView     `json:"sms,omitempty"`
-	Webhook     *webhookView `json:"webhook,omitempty"`
+	ConsoleURL       string       `json:"console_url"`
+	MinSeverity      string       `json:"min_severity"`
+	Events           []string     `json:"events"`
+	ExternalDelivery bool         `json:"external_delivery"`
+	ProxyURL         string       `json:"proxy_url"`
+	Email            *emailView   `json:"email,omitempty"`
+	SMS              *smsView     `json:"sms,omitempty"`
+	Webhook          *webhookView `json:"webhook,omitempty"`
 }
 
 type notifyEventInfo struct {
@@ -77,7 +79,8 @@ type notifySettingsResponse struct {
 }
 
 func viewOf(set store.NotifySettings) notifySettingsView {
-	v := notifySettingsView{ConsoleURL: set.ConsoleURL, MinSeverity: set.MinSeverity, Events: set.Events}
+	v := notifySettingsView{ConsoleURL: set.ConsoleURL, MinSeverity: set.MinSeverity, Events: set.Events,
+		ExternalDelivery: set.ExternalDelivery, ProxyURL: set.ProxyURL}
 	if v.Events == nil {
 		v.Events = []string{}
 	}
@@ -119,7 +122,8 @@ func viewOf(set store.NotifySettings) notifySettingsView {
 // or audit-signing key), to a host of its choosing.
 func settingsOf(v notifySettingsView, cur store.NotifySettings) (store.NotifySettings, []string, error) {
 	// Events absent (null) = the defaults; [] = none.
-	set := store.NotifySettings{ConsoleURL: v.ConsoleURL, MinSeverity: v.MinSeverity, Events: v.Events}
+	set := store.NotifySettings{ConsoleURL: v.ConsoleURL, MinSeverity: v.MinSeverity, Events: v.Events,
+		ExternalDelivery: v.ExternalDelivery, ProxyURL: v.ProxyURL}
 	changed := []string{}
 	bad := func(format string, a ...any) error { return store.Errf(store.ErrInvalid, format, a...) }
 	// secret: the new value (in), else the current one when the destination is unchanged.
