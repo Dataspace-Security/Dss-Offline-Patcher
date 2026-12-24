@@ -336,6 +336,28 @@ func TestAppUpToDateAllCopies(t *testing.T) {
 
 // A per-user app counts as current for a user only when every entry of it
 // in their hive is.
+// DSSONE-24 (agent mirror of store.exePresent): an EXE matched by its ARP
+// product code is up to date even when the entry reports no DisplayVersion;
+// a weaker name-only match without a version is not.
+func TestExeUpToDateOnProductCode(t *testing.T) {
+	coded := manifest.Package{Kind: manifest.KindExe, Version: "141.0.3537.71",
+		Exe: &manifest.ExeInstall{Detect: manifest.ExeDetect{DisplayName: "Microsoft Edge WebView2 Runtime", DisplayVersion: "141.0.3537.71", ProductCode: "Microsoft EdgeWebView"}}}
+	noVer := store.InventoryItem{Kind: "product", ID: "Microsoft EdgeWebView", Name: "Microsoft Edge WebView2 Runtime"}
+	if !appUpToDate(coded, []store.InventoryItem{noVer}) {
+		t.Error("product-code match with no DisplayVersion must be up to date (DSSONE-24)")
+	}
+	old := noVer
+	old.Version = "140.0.3485.94"
+	if appUpToDate(coded, []store.InventoryItem{old}) {
+		t.Error("older DisplayVersion under the product code must not be up to date")
+	}
+	named := manifest.Package{Kind: manifest.KindExe, Version: "24.08", Exe: &manifest.ExeInstall{Detect: manifest.ExeDetect{DisplayName: "7-Zip", DisplayVersion: "24.08"}}}
+	nameNoVer := store.InventoryItem{Kind: "product", ID: "{no-code}", Name: "7-Zip 24.08 (x64)", View: "64"}
+	if appUpToDate(named, []store.InventoryItem{nameNoVer}) {
+		t.Error("name-only match with no DisplayVersion must not be up to date")
+	}
+}
+
 func TestUserHasVersionAllEntries(t *testing.T) {
 	u := manifest.Package{Kind: manifest.KindExe, Version: "2.1.0", Exe: &manifest.ExeInstall{Scope: manifest.ExeScopeUser, Detect: manifest.ExeDetect{DisplayName: "balenaEtcher", DisplayVersion: "2.1.0"}}}
 	cur := store.InventoryItem{Kind: "product", ID: "a", Name: "balenaEtcher", Version: "2.1.0"}

@@ -78,11 +78,31 @@ func exeWantVersion(p Package) string {
 	return p.Version
 }
 
-// exePresent: the app is installed at the package's version or later. An
-// entry without a DisplayVersion proves nothing.
+// exeCodeMatch: it is the entry of EXE package p's ARP product code
+// (detect.product_code). Only meaningful for an item that already matched
+// the app (exeAppMatch); it tells a strong code match from a weaker
+// name-only one.
+func exeCodeMatch(p Package, it InventoryItem) bool {
+	d := exeDetect(p)
+	return d.ProductCode != "" && it.Kind == "product" && strings.EqualFold(it.ID, d.ProductCode)
+}
+
+// exePresent: the app is installed at the package's version or later. A
+// match by ARP product code is strong enough on its own: the exact uninstall
+// key the package names is present, so an entry that reports no
+// DisplayVersion still proves it (as an MSI product-code match does,
+// copyCurrent). A weaker name-only match still needs a DisplayVersion at or
+// past the package's: otherwise an entry without one would leave the target
+// stuck "installed · confirming by inventory" forever (DSSONE-24).
 func exePresent(p Package, it InventoryItem) bool {
+	if !exeAppMatch(p, it) {
+		return false
+	}
 	want := exeWantVersion(p)
-	return exeAppMatch(p, it) && want != "" && it.Version != "" && VersionAtLeast(it.Version, want)
+	if exeCodeMatch(p, it) {
+		return want == "" || it.Version == "" || VersionAtLeast(it.Version, want)
+	}
+	return want != "" && it.Version != "" && VersionAtLeast(it.Version, want)
 }
 
 // exeIdentity groups versions of one EXE app (newest wins in needs).

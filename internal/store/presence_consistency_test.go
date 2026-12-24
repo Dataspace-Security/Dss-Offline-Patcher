@@ -145,6 +145,13 @@ func presenceCases() []presenceCase {
 		{name: "WebView2 install reported done, inventory still old: unverified says what it sees", osVersion: on24("6899"), build: 26100,
 			inv: []InventoryItem{webView2Old}, pkg: webView2Pkg, want: PresenceNeeded,
 			after: []InventoryItem{webView2Old}, unverified: "inventory shows Microsoft Edge WebView2 Runtime 140.0.3485.94, expected 141.0.3537.71 or later"},
+		// DSSONE-24: some installers leave no DisplayVersion in Apps & features.
+		// When the package names an ARP product code, that code in inventory is
+		// strong enough to verify even without a version; otherwise the target
+		// would sit "installed · confirming by inventory" forever.
+		{name: "WebView2 installed but ARP reports no DisplayVersion: product-code match verifies", osVersion: on24("6899"), build: 26100,
+			inv: []InventoryItem{webView2Old}, pkg: webView2Pkg, want: PresenceNeeded,
+			after: []InventoryItem{{Kind: "product", ID: "Microsoft EdgeWebView", Name: "Microsoft Edge WebView2 Runtime"}}, verify: true},
 		{name: "WebView2 entry gone from inventory (old agent skips hidden entries): unverified says not found", osVersion: on24("6899"), build: 26100,
 			inv: []InventoryItem{webView2Old}, pkg: webView2Pkg, want: PresenceNeeded,
 			after: []InventoryItem{}, unverified: `app not found in inventory (looked for "Microsoft Edge WebView2 Runtime"`},

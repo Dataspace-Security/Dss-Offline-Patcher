@@ -393,17 +393,30 @@ func exeWantVersion(p manifest.Package) string {
 	return p.Version
 }
 
-// exeUpToDate: the app is installed at (at least) the package's version. An
-// entry without a DisplayVersion cannot prove that, so the installer runs.
+// exeCodeMatch: it is the entry of EXE package p's ARP product code
+// (detect.product_code). Only meaningful for an item that already matched the
+// app (exeAppMatch). Mirrors the server's store.exeCodeMatch.
+func exeCodeMatch(p manifest.Package, it store.InventoryItem) bool {
+	d := exeDetect(p)
+	return d.ProductCode != "" && it.Kind == "product" && strings.EqualFold(it.ID, d.ProductCode)
+}
+
+// exeUpToDate: the app is installed at (at least) the package's version. A
+// match by ARP product code is strong enough on its own, so an entry that
+// reports no DisplayVersion still proves it; a weaker name-only match needs a
+// DisplayVersion (otherwise the installer runs).
 // Mirrors the server's exePresent (internal/store/exe.go) exactly: if this
 // diverged, the agent could skip installing (and so never attempt it) for a
 // package the server can never independently verify as present, leaving the
-// target stuck "installed · confirming by inventory" forever.
+// target stuck "installed · confirming by inventory" forever (DSSONE-24).
 func exeUpToDate(p manifest.Package, it store.InventoryItem) bool {
 	if !exeAppMatch(p, it) {
 		return false
 	}
 	want := exeWantVersion(p)
+	if exeCodeMatch(p, it) {
+		return want == "" || it.Version == "" || store.VersionAtLeast(it.Version, want)
+	}
 	return want != "" && it.Version != "" && store.VersionAtLeast(it.Version, want)
 }
 
