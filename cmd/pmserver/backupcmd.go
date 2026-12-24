@@ -149,6 +149,40 @@ func createBackup(ctx context.Context, cfgPath, dir, recips, keyRecips string, i
 	return nil
 }
 
+// pruneBackupsCmd keeps the newest -keep verified backups under -dir and
+// removes older ones. Retention this way is part of the product, so every
+// deployment (Docker, manual cron, not only the install-ubuntu.sh wrapper)
+// can enforce it and old backups cannot silently fill the disk (DSSONE-12).
+//
+//	pmserver prune-backups -config /etc/offpatch/pmserver.json -dir /var/backups/offpatch -keep 14
+func pruneBackupsCmd(args []string) error {
+	fs := flag.NewFlagSet("prune-backups", flag.ExitOnError)
+	cfgPath := fs.String("config", "pmserver.json", "server config")
+	dir := fs.String("dir", "", "backups root directory (holds the timestamped backup directories)")
+	keep := fs.Int("keep", 14, "number of newest verified backups to keep")
+	pubPath := fs.String("pub", "", "the server's audit-signing.pub (default: from data_dir of -config)")
+	fs.Parse(args)
+	if *dir == "" {
+		return fmt.Errorf("-dir is required")
+	}
+	o, err := verifyOptions(*cfgPath, *pubPath, "")
+	if err != nil {
+		return err
+	}
+	if o.Pub == nil {
+		return fmt.Errorf("need the audit-signing public key to verify backups before pruning (-pub, or -config with audit-signing.pub in its data_dir)")
+	}
+	removed, err := backup.Prune(*dir, *keep, o)
+	if err != nil {
+		return err
+	}
+	for _, d := range removed {
+		fmt.Printf("pruned %s\n", d)
+	}
+	fmt.Printf("kept the newest %d verified backup(s) in %s; removed %d\n", *keep, *dir, len(removed))
+	return nil
+}
+
 func fileExists(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.Mode().IsRegular()

@@ -2107,15 +2107,21 @@ if short; then
   echo "offpatch-backup: not enough space in $DIR (need ~${need} KiB, $(avail) KiB free) even after pruning old backups" >&2
   exit 1
 fi
+rc=0
 if ! @PREFIX@/bin/pmserver backup -config @CONFIG@ -recipients @RECIPIENTS@ -dir "$dest" || ! @PREFIX@/bin/pmserver verify-backup -config @CONFIG@ -dir "$dest"; then
   echo "offpatch-backup: backup or verification FAILED; removing the incomplete $dest" >&2
   rm -rf -- "$dest"
-  exit 1
+  rc=1
+else
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$dest" > "$DIR/last-success"
 fi
-printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$dest" > "$DIR/last-success"
-backups | sort -r | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
-  rm -rf -- "$old" && echo "offpatch-backup: pruned $old"
-done
+# Enforce retention even when this run failed, so a run of failed backups never
+# leaves old ones unpruned (the old inline prune ran only after a success).
+# prune-backups keeps the newest KEEP that verify and never deletes the last
+# good restore point.
+@PREFIX@/bin/pmserver prune-backups -config @CONFIG@ -dir "$DIR" -keep "$KEEP" || \
+  echo "offpatch-backup: prune-backups failed; old backups kept" >&2
+exit $rc
 EOF
   sed -i -e "s|@BACKUP_DIR@|$BACKUP_DIR|g" -e "s|@SRV_DATA@|$SRV_DATA|g" -e "s|@PREFIX@|$PREFIX|g" \
          -e "s|@CONFIG@|$ETC/pmserver.json|g" -e "s|@KEEP@|$BACKUP_KEEP|g" -e "s|@RECIPIENTS@|$BACKUP_RECIPIENTS|g" "$PREFIX/bin/offpatch-backup"

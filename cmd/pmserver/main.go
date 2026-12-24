@@ -48,6 +48,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "prune-backups":
+			if err := pruneBackupsCmd(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+			return
 		case "verify-report":
 			if err := verifyReport(os.Args[2:]); err != nil {
 				fmt.Fprintln(os.Stderr, "error:", err)
