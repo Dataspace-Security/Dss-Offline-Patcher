@@ -2450,9 +2450,12 @@ PY
     [ -n "$pub" ] || pub=$(printf '%s\n' "$STAGED_SIGNER" | tr ',' '\n' | sed -n 's/^CN=//p' | head -n 1)
     STAGED_SIGNER=${pub:-$STAGED_SIGNER}
     # Verify the signature actually chains to the company's EV code-signing root
-    # (embedded in pmserver, so no PEM file is needed on an installed machine)
-    # and carries a verified timestamp -- the build endpoint antivirus trusts.
-    if "$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$STAGE/agent-dist/pmagent.exe" -vendor -timestamped >/dev/null 2>&1; then
+    # (embedded in pmserver, so no PEM file is needed on an installed machine),
+    # is signed by the company itself and carries a verified timestamp -- the
+    # build endpoint antivirus trusts. -vendor only ADDS the EV root to the
+    # trust store, so -publisher is required to assert it is the vendor's cert
+    # and not merely some other publicly-trusted code-signing certificate.
+    if "$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$STAGE/agent-dist/pmagent.exe" -vendor -publisher "DATASPACE SECURITY PRIVATE LIMITED" -timestamped >/dev/null 2>&1; then
       STAGED_EV_VERIFIED=1
     fi
   fi
