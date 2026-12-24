@@ -181,7 +181,7 @@ func TestSMSHTTPGateway(t *testing.T) {
 	g := &store.SMSHTTPGateway{URL: gw.URL + "/sms/send?to={{urlquery .To}}", AuthHeader: "X-Api-Key", AuthValue: "k-123", Headers: map[string]string{"X-Bank": "1"}}
 	a := testAlert()
 	a.Message = strings.Repeat("very long message ", 20)
-	if err := sendSMSHTTP(context.Background(), g, []string{"+919800000001", "+919800000002"}, a, nil); err != nil {
+	if err := sendSMSHTTP(context.Background(), g, []string{"+919800000001", "+919800000002"}, a, nil, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	hs := hits()
@@ -195,7 +195,7 @@ func TestSMSHTTPGateway(t *testing.T) {
 
 	bad, _ := fakeGateway(t, 429)
 	g.URL = bad.URL + "/sms?key=SECRETKEY"
-	err := sendSMSHTTP(context.Background(), g, []string{"+919800000001"}, testAlert(), nil)
+	err := sendSMSHTTP(context.Background(), g, []string{"+919800000001"}, testAlert(), nil, false, "")
 	if err == nil || !strings.Contains(err.Error(), "429") || !strings.Contains(err.Error(), "quota exceeded") || strings.Contains(err.Error(), "SECRETKEY") {
 		t.Fatalf("gateway refusal: %v", err)
 	}
@@ -752,7 +752,7 @@ func TestSMSURLCheckedAtSend(t *testing.T) {
 	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
 	defer gw.Close()
 	err := sendSMSHTTP(context.Background(), &store.SMSHTTPGateway{URL: gw.URL + "/send?to={{.To}}&text={{urlquery .Message}}", Method: "GET"},
-		[]string{"+911234567890"}, store.Alert{Severity: "critical", Kind: "install_failed", Message: "a & b"}, nil)
+		[]string{"+911234567890"}, store.Alert{Severity: "critical", Kind: "install_failed", Message: "a & b"}, nil, false, "")
 	if err == nil || !strings.Contains(err.Error(), "urlquery") || hit {
 		t.Fatalf("err %v, gateway called %v", err, hit)
 	}
@@ -867,5 +867,88 @@ func TestApproverMailRelayDownAndDecided(t *testing.T) {
 	decided.ResolvedAt = "2026-11-23T10:00:00Z"
 	if !wants(set, store.ChannelEmail, open) || wants(set, store.ChannelEmail, decided) || wants(set, store.ChannelWebhook, decided) {
 		t.Error("a decided approval request must not be sent")
+	}
+}
+
+// ---- DSSONE-6: air-gap egress guard ----
+
+func TestConfirmedExternal(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"", false},
+		{"127.0.0.1", false},
+		{"::1", false},
+		{"10.0.0.1", false},
+		{"192.168.1.10", false},
+		{"172.16.5.5", false},
+		{"169.254.1.1", false},
+		{"8.8.8.8", true},
+		{"1.1.1.1", true},
+	}
+	for _, c := range cases {
+		if got := confirmedExternal(c.host); got != c.want {
+			t.Errorf("confirmedExternal(%q) = %v, want %v", c.host, got, c.want)
+		}
+	}
+}
+
+func TestCheckEgress(t *testing.T) {
+	// External delivery off: a public destination is blocked, an internal one passes.
+	if err := checkEgress("8.8.8.8", false); err == nil {
+		t.Fatal("expected a public destination to be blocked when external delivery is off")
+	} else if !strings.Contains(err.Error(), "external delivery is off") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := checkEgress("127.0.0.1", false); err != nil {
+		t.Fatalf("internal destination blocked: %v", err)
+	}
+	// A host that cannot be resolved must pass (no DNS in the isolated zone).
+	if err := checkEgress("relay.bank.invalid", false); err != nil {
+		t.Fatalf("unresolvable host blocked: %v", err)
+	}
+	// External delivery on: anything passes the guard.
+	if err := checkEgress("8.8.8.8", true); err != nil {
+		t.Fatalf("public destination blocked with external delivery on: %v", err)
+	}
+}
+
+func TestPostWebhookEgressBlocked(t *testing.T) {
+	// A public URL with external delivery off is refused before any request.
+	w := &store.WebhookChannel{URL: "https://8.8.8.8/siem"}
+	err := postWebhook(context.Background(), w, testAlert(), false, "")
+	if err == nil || !strings.Contains(err.Error(), "external delivery is off") {
+		t.Fatalf("expected egress refusal, got %v", err)
+	}
+	// With external delivery on the guard no longer blocks (the request then
+	// fails to connect, which is fine — we only assert the guard let it past).
+	err = postWebhook(context.Background(), w, testAlert(), true, "")
+	if err != nil && strings.Contains(err.Error(), "external delivery is off") {
+		t.Fatalf("guard still blocked with external delivery on: %v", err)
+	}
+}
+
+func TestSendSMSHTTPEgressBlocked(t *testing.T) {
+	g := &store.SMSHTTPGateway{URL: "https://8.8.8.8/sms?to={{urlquery .To}}", Method: "GET"}
+	err := sendSMSHTTP(context.Background(), g, []string{"+911234567890"}, testAlert(), nil, false, "")
+	if err == nil || !strings.Contains(err.Error(), "external delivery is off") {
+		t.Fatalf("expected egress refusal, got %v", err)
+	}
+}
+
+func TestValidateNotifyProxyURL(t *testing.T) {
+	// proxy_url without external_delivery is rejected.
+	err := validateNotify(store.NotifySettings{ProxyURL: "http://proxy.bank.internal:3128"})
+	if err == nil || !strings.Contains(err.Error(), "external_delivery") {
+		t.Fatalf("expected proxy_url to require external_delivery, got %v", err)
+	}
+	// A bad proxy URL is rejected.
+	if err := validateNotify(store.NotifySettings{ExternalDelivery: true, ProxyURL: "not a url"}); err == nil {
+		t.Fatal("expected a bad proxy_url to be rejected")
+	}
+	// A good proxy URL with external delivery on is accepted.
+	if err := validateNotify(store.NotifySettings{ExternalDelivery: true, ProxyURL: "http://proxy.bank.internal:3128"}); err != nil {
+		t.Fatalf("valid proxy settings rejected: %v", err)
 	}
 }

@@ -32,10 +32,14 @@ import (
 )
 
 // Operational alert notifications (docs/runbooks/10-alert-notifications.md).
-// Alerts go to systems INSIDE the isolated zone only: an internal SMTP
-// relay, an internal SMS gateway (HTTP or e-mail-to-SMS) and an internal
-// SIEM / chat webhook. No proxy is ever used, redirects are not followed,
-// and nothing here opens a path out of the zone.
+// By default alerts go to systems INSIDE the isolated zone only: an internal
+// SMTP relay, an internal SMS gateway (HTTP or e-mail-to-SMS) and an internal
+// SIEM / chat webhook. An egress guard (checkEgress) refuses any destination
+// that resolves to a public address, redirects are never followed, and no
+// proxy is used. Setting NotifySettings.ExternalDelivery deliberately lifts
+// the guard so alerts may reach a service outside the zone (e.g. a cloud SOC
+// or paging service), optionally through NotifySettings.ProxyURL; this is a
+// documented override of the air-gap invariant and is audited when changed.
 //
 // Settings come from the database (edited in the console, Settings →
 // Notifications) or, while none were saved there, from the pmserver.json
@@ -53,6 +57,10 @@ type NotifyConfig struct {
 	// Events: operational events that notify (absent = the defaults).
 	Events     *[]string `json:"events"`
 	ConsoleURL string    `json:"console_url"`
+	// ExternalDelivery lifts the air-gap guard (see NotifySettings); ProxyURL
+	// optionally routes the HTTP channels through an egress proxy.
+	ExternalDelivery bool   `json:"external_delivery"`
+	ProxyURL         string `json:"proxy_url"`
 }
 
 // SMTPFileConfig is the internal mail relay. The password is never written
@@ -100,7 +108,7 @@ var (
 
 // settings converts the file block (paths relative to the config file).
 func (n *NotifyConfig) settings(c *Config) store.NotifySettings {
-	set := store.NotifySettings{MinSeverity: n.MinSeverity, ConsoleURL: n.ConsoleURL}
+	set := store.NotifySettings{MinSeverity: n.MinSeverity, ConsoleURL: n.ConsoleURL, ExternalDelivery: n.ExternalDelivery, ProxyURL: n.ProxyURL}
 	if n.Events != nil {
 		set.Events = append([]string{}, (*n.Events)...)
 	}
@@ -490,7 +498,7 @@ func (s *Server) sendChannel(ctx context.Context, set store.NotifySettings, ch s
 		if e == nil || e.Addr == "" {
 			return errors.New("e-mail is not configured (no SMTP relay)")
 		}
-		m, err := mailerFor(e)
+		m, err := mailerFor(e, set.ExternalDelivery)
 		if err != nil {
 			return err
 		}
@@ -512,7 +520,7 @@ func (s *Server) sendChannel(ctx context.Context, set store.NotifySettings, ch s
 		if set.Webhook == nil || set.Webhook.URL == "" {
 			return errors.New("the webhook is not configured")
 		}
-		return postWebhook(ctx, set.Webhook, a)
+		return postWebhook(ctx, set.Webhook, a, set.ExternalDelivery, set.ProxyURL)
 	}
 	return fmt.Errorf("unknown channel %q", ch)
 }
@@ -578,9 +586,10 @@ type mailer struct {
 	tlsMode            string // starttls | implicit | none | "" (STARTTLS when offered)
 	requireTLS         bool
 	roots              *x509.CertPool // nil = system roots
+	external           bool           // allow a relay outside the isolated zone
 }
 
-func mailerFor(e *store.EmailChannel) (*mailer, error) {
+func mailerFor(e *store.EmailChannel, external bool) (*mailer, error) {
 	pw, err := secretOf(e.Password, e.PasswordFile)
 	if err != nil {
 		return nil, fmt.Errorf("SMTP password: %w", err)
@@ -589,7 +598,7 @@ func mailerFor(e *store.EmailChannel) (*mailer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &mailer{addr: e.Addr, from: e.From, username: e.Username, password: pw, tlsMode: e.TLS, requireTLS: e.RequireTLS, roots: roots}, nil
+	return &mailer{addr: e.Addr, from: e.From, username: e.Username, password: pw, tlsMode: e.TLS, requireTLS: e.RequireTLS, roots: roots, external: external}, nil
 }
 
 // alertMail is the subject and plain-text body of an alert e-mail.
@@ -711,6 +720,9 @@ func (m *mailer) sendWith(to, extra []string, subject, body string) ([]refusedRc
 	host, _, err := net.SplitHostPort(m.addr)
 	if err != nil {
 		return nil, fmt.Errorf("relay address %q (want host:port): %w", m.addr, err)
+	}
+	if err := checkEgress(host, m.external); err != nil {
+		return nil, err
 	}
 	tc := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: m.roots}
 	dialer := &net.Dialer{Timeout: smtpTimeout}
@@ -882,7 +894,7 @@ func (s *Server) sendSMS(ctx context.Context, set store.NotifySettings, a store.
 		if e == nil || e.Addr == "" {
 			return errors.New("e-mail-to-SMS needs the SMTP relay of the e-mail channel")
 		}
-		ml, err := mailerFor(e)
+		ml, err := mailerFor(e, set.ExternalDelivery)
 		if err != nil {
 			return err
 		}
@@ -891,7 +903,7 @@ func (s *Server) sendSMS(ctx context.Context, set store.NotifySettings, a store.
 		if m.HTTP == nil || m.HTTP.URL == "" {
 			return errors.New("the SMS HTTP gateway is not configured")
 		}
-		return sendSMSHTTP(ctx, m.HTTP, rcpts, a, sent)
+		return sendSMSHTTP(ctx, m.HTTP, rcpts, a, sent, set.ExternalDelivery, set.ProxyURL)
 	}
 	return fmt.Errorf("unknown SMS gateway %q", m.Gateway)
 }
@@ -900,7 +912,7 @@ func (s *Server) sendSMS(ctx context.Context, set store.NotifySettings, a store.
 // Recipients in *sent (an earlier, partly failed attempt) are skipped and
 // those reached now are appended, so a retry only texts the ones that
 // failed.
-func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a store.Alert, sent *[]string) error {
+func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a store.Alert, sent *[]string, external bool, proxyURL string) error {
 	urlT, err := template.New("url").Funcs(smsFuncs).Parse(g.URL)
 	if err != nil {
 		return fmt.Errorf("SMS gateway URL template: %w", err)
@@ -919,7 +931,7 @@ func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a
 	if err != nil {
 		return fmt.Errorf("SMS gateway auth value: %w", err)
 	}
-	client, err := internalHTTPClient(g.CAFile)
+	client, err := notifyHTTPClient(g.CAFile, external, proxyURL)
 	if err != nil {
 		return err
 	}
@@ -943,6 +955,9 @@ func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a
 		}
 		if err := checkHTTPURL(u.String()); err != nil {
 			return fmt.Errorf("SMS gateway URL: %w", err)
+		}
+		if err := checkEgress(hostOf(u.String()), external); err != nil {
+			return err
 		}
 		req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
 		if err != nil {
@@ -968,7 +983,10 @@ func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a
 
 // ---- webhook ----
 
-func postWebhook(ctx context.Context, w *store.WebhookChannel, a store.Alert) error {
+func postWebhook(ctx context.Context, w *store.WebhookChannel, a store.Alert, external bool, proxyURL string) error {
+	if err := checkEgress(hostOf(w.URL), external); err != nil {
+		return err
+	}
 	b, _ := json.Marshal(a)
 	req, err := http.NewRequestWithContext(ctx, "POST", w.URL, bytes.NewReader(b))
 	if err != nil {
@@ -978,7 +996,7 @@ func postWebhook(ctx context.Context, w *store.WebhookChannel, a store.Alert) er
 	if w.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+w.Token)
 	}
-	client, err := internalHTTPClient(w.CAFile)
+	client, err := notifyHTTPClient(w.CAFile, external, proxyURL)
 	if err != nil {
 		return err
 	}
@@ -988,15 +1006,90 @@ func postWebhook(ctx context.Context, w *store.WebhookChannel, a store.Alert) er
 // internalHTTPClient: no proxy (nothing leaves the zone through one), no
 // redirects, optional internal CA.
 func internalHTTPClient(caFile string) (*http.Client, error) {
+	return notifyHTTPClient(caFile, false, "")
+}
+
+// notifyHTTPClient builds the client for an HTTP channel. Redirects are never
+// followed (a redirect could send an alert, and its Bearer token, somewhere
+// else). A proxy is used only when external delivery is on and proxyURL is
+// set; the air-gap default never opens a path out of the zone through one.
+func notifyHTTPClient(caFile string, external bool, proxyURL string) (*http.Client, error) {
 	roots, err := loadCAPool(caFile)
 	if err != nil {
 		return nil, err
 	}
+	tr := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}
+	if external && proxyURL != "" {
+		pu, err := url.Parse(proxyURL)
+		if err != nil {
+			return nil, fmt.Errorf("proxy_url %q: %w", proxyURL, err)
+		}
+		tr.Proxy = http.ProxyURL(pu)
+	}
 	return &http.Client{
 		Timeout:       10 * time.Second,
-		Transport:     &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
+		Transport:     tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
+}
+
+// ---- air-gap egress guard ----
+
+// isPrivateIP reports whether ip is on the local network rather than the
+// public internet: loopback, link-local, private (RFC 1918 / ULA), or the
+// unspecified address.
+func isPrivateIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsPrivate() || ip.IsUnspecified()
+}
+
+// confirmedExternal reports whether host definitely resolves to the public
+// internet: it is (or resolves to) at least one address and EVERY address is
+// public. A private literal, a host that also resolves to a private address,
+// or a lookup that fails (no DNS in the isolated zone) is NOT confirmed
+// external — the air-gap guard must never block an internal alert because a
+// resolver was briefly unavailable.
+func confirmedExternal(host string) bool {
+	if host == "" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !isPrivateIP(ip)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	for _, a := range addrs {
+		if isPrivateIP(a.IP) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkEgress blocks a confirmed-external destination unless external
+// delivery is switched on. Internal destinations, and hosts that cannot be
+// resolved, always pass.
+func checkEgress(host string, external bool) error {
+	if external {
+		return nil
+	}
+	if confirmedExternal(host) {
+		return fmt.Errorf("refusing to send an alert to %q: it resolves to a public address and external delivery is off; enable it under Settings → Notifications to let alerts leave the isolated zone", host)
+	}
+	return nil
+}
+
+// hostOf returns the host (no port) of an http(s) URL, "" if it cannot be parsed.
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // doHTTP sends req; errors name the host and path only (a query string
@@ -1137,6 +1230,14 @@ func validateNotify(set store.NotifySettings) error {
 	if set.ConsoleURL != "" {
 		if err := checkHTTPURL(set.ConsoleURL); err != nil {
 			return bad("console_url: %v", err)
+		}
+	}
+	if set.ProxyURL != "" {
+		if err := checkHTTPURL(set.ProxyURL); err != nil {
+			return bad("proxy_url: %v", err)
+		}
+		if !set.ExternalDelivery {
+			return bad("proxy_url is only used for external delivery; enable external_delivery or clear proxy_url")
 		}
 	}
 	seen := map[string]bool{}

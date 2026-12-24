@@ -83,10 +83,21 @@ type NotifySettings struct {
 	// MinSeverity: default threshold of the e-mail and webhook channels.
 	MinSeverity string `json:"min_severity"`
 	// Events: operational events that notify (nil = DefaultNotifyEvents).
-	Events  []string        `json:"events"`
-	Email   *EmailChannel   `json:"email,omitempty"`
-	SMS     *SMSChannel     `json:"sms,omitempty"`
-	Webhook *WebhookChannel `json:"webhook,omitempty"`
+	Events []string `json:"events"`
+	// ExternalDelivery lifts the air-gap default: when false (the default)
+	// an alert is refused if its destination resolves to a public address,
+	// so alerts only ever reach systems inside the isolated zone. Set it
+	// true to deliberately allow alerts to leave the zone (e.g. a cloud
+	// SOC / paging service). This is a documented override of the air-gap
+	// invariant and is recorded in the audit log when changed.
+	ExternalDelivery bool `json:"external_delivery"`
+	// ProxyURL (http:// or https://) routes the HTTP channels (webhook and
+	// the HTTP SMS gateway) through an egress proxy; only used when
+	// ExternalDelivery is true. Empty = a direct connection.
+	ProxyURL string          `json:"proxy_url"`
+	Email    *EmailChannel   `json:"email,omitempty"`
+	SMS      *SMSChannel     `json:"sms,omitempty"`
+	Webhook  *WebhookChannel `json:"webhook,omitempty"`
 }
 
 // EmailChannel is an internal SMTP relay. Also used by the e-mail-to-SMS

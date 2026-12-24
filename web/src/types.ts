@@ -459,6 +459,10 @@ export type NotifyWebhook = {
 };
 export type NotifySettings = {
   console_url: string; min_severity: NotifySeverity; events: string[];
+  /** Off (default): alerts to a public address are refused (air-gap). On: alerts may leave the isolated zone. */
+  external_delivery: boolean;
+  /** http(s) egress proxy for the HTTP channels; only used when external_delivery is on. */
+  proxy_url: string;
   email?: NotifyEmail; sms?: NotifySMS; webhook?: NotifyWebhook;
 };
 export type NotifySettingsResponse = {

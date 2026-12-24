@@ -285,6 +285,35 @@ export default function NotificationsPage() {
           </section>
 
           <section className="card">
+            <h2>Delivery scope</h2>
+            <div className="form">
+              <p className="muted small">
+                By default this server is air-gapped: an alert is refused if its relay, gateway or webhook
+                resolves to a public address, so alerts only ever reach systems inside the isolated zone.
+              </p>
+              <label className="check">
+                <input type="checkbox" checked={d.external_delivery}
+                  onChange={(e) => set({ external_delivery: e.target.checked, proxy_url: e.target.checked ? d.proxy_url : "" })} />
+                Allow alerts to leave the isolated zone (external delivery)
+              </label>
+              {d.external_delivery && (
+                <>
+                  <p className="text-red small">
+                    Warning: this overrides the air-gap default. Alerts (including object names and the console
+                    link) may then be sent to a destination outside the isolated zone. The change is recorded in
+                    the audit log. Only enable this for an approved external service (e.g. a cloud SOC or paging
+                    gateway).
+                  </p>
+                  <Field label="Egress proxy (optional)" hint="http(s):// proxy for the webhook and HTTP SMS channels. Empty = a direct connection.">
+                    <input value={d.proxy_url} placeholder="http://proxy.bank.internal:3128"
+                      onChange={(e) => set({ proxy_url: e.target.value })} />
+                  </Field>
+                </>
+              )}
+            </div>
+          </section>
+
+          <section className="card">
             <h2>What notifies</h2>
             <div className="form">
               <div className="form-grid">
