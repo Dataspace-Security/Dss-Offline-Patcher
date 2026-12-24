@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"offpatch/internal/totp"
 )
 
 func init() { PasswordIterations = 1000 } // fast tests; production uses DefaultPasswordIterations
@@ -370,5 +372,36 @@ func TestRenameLocalUser(t *testing.T) {
 	// A display-name-only change (same id) keeps the account working.
 	if err := s.RenameLocalUser(ctx, by, "admin@bank.example", "admin@bank.example", "Security Team"); err != nil {
 		t.Fatalf("display-name-only rename: %v", err)
+	}
+}
+
+// TestRenameLocalUserResealsMFA guards against a silent MFA lockout: the TOTP
+// secret is AES-GCM sealed with the email as associated data, so renaming the
+// identity must re-seal it under the new email, not just move the row.
+func TestRenameLocalUserResealsMFA(t *testing.T) {
+	s, now := mfaStore(t)
+	ctx := context.Background()
+	by := Manager{Actor: "system:cli", Role: RoleSuperAdmin}
+	mkUser(t, s, by, "clerk@bank.example", RoleUser)
+	sec, _, _ := enrol(t, s, "clerk@bank.example")
+
+	if err := s.RenameLocalUser(ctx, by, "clerk@bank.example", "teller@bank.example", "Front Desk"); err != nil {
+		t.Fatal(err)
+	}
+	// Move past the enrolment code's time step (TOTP one-time-per-step guard).
+	*now = now.Add(60 * time.Second)
+
+	// The authenticator still works under the new email: the sealed secret was
+	// re-sealed, so it decrypts with the new email as associated data.
+	l, err := s.LoginPassword(ctx, "teller@bank.example", pw, time.Hour)
+	if err != nil || !l.MFAPending {
+		t.Fatalf("password step after rename: %+v %v", l, err)
+	}
+	if _, err := s.LoginMFA(ctx, "teller@bank.example", totp.Code(sec, s.Now()), "", time.Hour); err != nil {
+		t.Fatalf("authenticator broken after rename (secret not re-sealed): %v", err)
+	}
+	// The old identity is gone.
+	if _, err := s.LoginPassword(ctx, "clerk@bank.example", pw, time.Hour); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("old id still signs in: %v", err)
 	}
 }
