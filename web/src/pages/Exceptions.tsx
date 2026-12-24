@@ -105,7 +105,7 @@ function CreateException({ endpoints, packages, onClose, onCreated }: {
 
   const expDate = expires ? new Date(expires) : null;
   const expValid = !!expDate && !isNaN(expDate.getTime()) && expDate.getTime() > Date.now();
-  const valid = endpointId && owner.trim() && reason.trim() && expValid;
+  const valid = endpointId && owner.trim() && reason.trim() && controls.trim() && expValid;
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -166,7 +166,7 @@ function CreateException({ endpoints, packages, onClose, onCreated }: {
           <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} />
         </label>
         <label className="field">
-          <span>Compensating controls</span>
+          <span>Compensating controls <em className="req">required</em></span>
           <textarea rows={2} value={controls} onChange={(e) => setControls(e.target.value)} />
         </label>
         <ErrorBanner error={error} />

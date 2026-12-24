@@ -33,7 +33,7 @@ export function RaiseExceptionModal({ target, deployment, onClose, onDone }: {
   const [error, setError] = useState<string | null>(null);
   const expDate = expires ? new Date(expires) : null;
   const expValid = !!expDate && !isNaN(expDate.getTime()) && expDate.getTime() > Date.now();
-  const valid = owner.trim() !== "" && reason.trim() !== "" && expValid;
+  const valid = owner.trim() !== "" && reason.trim() !== "" && controls.trim() !== "" && expValid;
 
   const submit = async () => {
     if (!valid || busy) return;
@@ -80,7 +80,7 @@ export function RaiseExceptionModal({ target, deployment, onClose, onDone }: {
         <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
       </label>
       <label className="field">
-        <span>Compensating controls</span>
+        <span>Compensating controls <em className="req">required</em></span>
         <textarea rows={2} value={controls} onChange={(e) => setControls(e.target.value)} placeholder="e.g. host isolated in VLAN, EDR in block mode" />
       </label>
       <ErrorBanner error={error} />
