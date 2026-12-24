@@ -23,9 +23,11 @@ const UNKNOWN = "unknown";
 
 export default function Endpoints() {
   const canEdit = useCan("user");
+  const isSuper = useCan("super_admin");
   const [sp, setSp] = useSearchParams();
   const statusFilter = splitList(sp.get("status") ?? "");
   const outdatedOnly = sp.get("outdated") === "1";
+  const agentOutdatedOnly = sp.get("agent_outdated") === "1";
   const groupFilter = sp.get("group") ?? "";
   const siteFilter = sp.get("site") ?? "";
   const osFilter = sp.get("os") ?? "";
@@ -48,6 +50,7 @@ export default function Endpoints() {
       .filter((e) => includeRetired || e.status !== "retired")
       .filter((e) => statusFilter.length === 0 || statusFilter.includes(e.status))
       .filter((e) => !outdatedOnly || missingTotal(e) > 0)
+      .filter((e) => !agentOutdatedOnly || !!e.agent_outdated)
       .filter((e) => !groupFilter || (e.groups ?? []).includes(groupFilter))
       .filter((e) => !siteFilter || (siteFilter === NO_SITE ? !e.site : e.site === siteFilter))
       .filter((e) => !osFilter || windowsRelease(e) === osFilter)
@@ -55,7 +58,7 @@ export default function Endpoints() {
       .filter((e) => !critFilter || (e.criticality || UNKNOWN) === critFilter)
       .filter((e) => !needle || [e.hostname, e.site, e.owner, ...(e.groups ?? [])].join(" ").toLowerCase().includes(needle))
       .sort((a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || a.hostname.localeCompare(b.hostname));
-  }, [data, q, statusFilter.join(","), includeRetired, outdatedOnly, groupFilter, siteFilter, osFilter, agentFilter, critFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, q, statusFilter.join(","), includeRetired, outdatedOnly, agentOutdatedOnly, groupFilter, siteFilter, osFilter, agentFilter, critFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // No sort chosen = the order above (worst status first, then hostname).
   const sort = useSort<Endpoint>(rows, {
@@ -96,13 +99,17 @@ export default function Endpoints() {
   }, [data]);
   const activeCount = (data ?? []).filter((e) => e.status !== "retired").length;
   const outdatedCount = (data ?? []).filter((e) => e.status !== "retired" && missingTotal(e) > 0).length;
+  const agentOutdatedCount = (data ?? []).filter((e) => e.status !== "retired" && e.agent_outdated).length;
+  // The latest approved agent version (same for all endpoints the API enriched).
+  const agentLatest = (data ?? []).find((e) => e.agent_latest)?.agent_latest ?? "";
 
   // Keep the other filters when one changes.
   const setFilters = (status: string[], outdated: boolean, group = groupFilter, site = siteFilter,
-                      more: { os?: string; agent?: string; crit?: string } = {}) => {
+                      more: { os?: string; agent?: string; crit?: string; agentOutdated?: boolean } = {}) => {
     const next: Record<string, string> = {};
     if (status.length) next.status = status.join(",");
     if (outdated) next.outdated = "1";
+    if (more.agentOutdated ?? agentOutdatedOnly) next.agent_outdated = "1";
     if (group) next.group = group;
     if (site) next.site = site;
     const os = more.os ?? osFilter, agent = more.agent ?? agentFilter, crit = more.crit ?? critFilter;
@@ -133,6 +140,12 @@ export default function Endpoints() {
       <PageHeader title="Endpoints" sub={`${activeCount} enrolled${counts.retired ? ` · ${counts.retired} retired` : ""} · silent endpoints are shown as offline or stale, never as compliant`}>
         <input className="search" placeholder="Filter host, group, site, owner…" value={q} onChange={(e) => setQ(e.target.value)} />
         {canEdit && <Link className="btn" to={paths.addEndpoints}>Agent setup guide</Link>}
+        {isSuper && agentOutdatedCount > 0 && (
+          <Link className="btn" to={`${paths.newDeployment}?agent=1`}
+                title={`${agentOutdatedCount} endpoint(s) are behind the latest approved agent (${agentLatest}). Creating the update still needs two bank-admin approvals before it rolls out.`}>
+            Update agents ({agentOutdatedCount})
+          </Link>
+        )}
         {canEdit && <button className="btn btn-primary" onClick={() => setShowToken(true)}>Create enrollment token</button>}
       </PageHeader>
       <div className="chips">
@@ -145,6 +158,13 @@ export default function Endpoints() {
                 title="Endpoints missing at least one Windows update or application update (from update intelligence)">
           <Pill state="noncompliant" label="outdated only" /> <b>{outdatedCount}</b>
         </button>
+        {agentLatest && (
+          <button className={`chip ${agentOutdatedOnly ? "chip-on" : ""}`}
+                  onClick={() => setFilters(statusFilter, outdatedOnly, groupFilter, siteFilter, { agentOutdated: !agentOutdatedOnly })}
+                  title={`Endpoints whose agent is behind the latest approved agent version (${agentLatest})`}>
+            <Pill state="updates_available" label="agent outdated" /> <b>{agentOutdatedCount}</b>
+          </button>
+        )}
         <select className="chip-select" aria-label="Group" value={groupFilter} onChange={(e) => setFilters(statusFilter, outdatedOnly, e.target.value, siteFilter)}>
           <option value="">All groups</option>
           {groupOptions.map((g) => <option key={g} value={g}>Group: {g}</option>)}
@@ -166,7 +186,7 @@ export default function Endpoints() {
           <option value="">All criticality</option>
           {critOptions.map((o) => <option key={o} value={o}>Criticality: {o}</option>)}
         </select>
-        {(statusFilter.length > 0 || outdatedOnly || groupFilter || siteFilter || osFilter || agentFilter || critFilter) && <button className="btn btn-sm" onClick={() => setSp({})}>Clear</button>}
+        {(statusFilter.length > 0 || outdatedOnly || agentOutdatedOnly || groupFilter || siteFilter || osFilter || agentFilter || critFilter) && <button className="btn btn-sm" onClick={() => setSp({})}>Clear</button>}
         <span className="spacer" />
         <label className="check small">
           <input type="checkbox" checked={includeRetired} disabled={statusFilter.includes("retired")}

@@ -135,7 +135,9 @@ export default function EndpointDetailPage() {
             ["Edition", e.edition],
             ["Build", String(e.build || "—")],
             ["Arch", e.arch],
-            ["Agent", e.agent_version],
+            ["Agent", e.agent_outdated
+              ? <span className="text-amber">{e.agent_version} — update available{e.agent_latest ? ` (latest ${e.agent_latest})` : ""}</span>
+              : e.agent_version],
             ["Last seen", <Time value={e.last_seen} />],
             ["Inventory", <Time value={e.inventory_at} />],
             ["Restart", restartSignal ? <RestartNeeded e={e} /> : "not needed"],
