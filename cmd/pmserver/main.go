@@ -431,6 +431,19 @@ func renameAdminCmd(args []string, out io.Writer) error {
 		return err
 	}
 	defer st.Close()
+	// The rename re-seals the account's MFA secret under the new email (the
+	// secret is AES-GCM sealed with the email as associated data), so the MFA
+	// key must be loaded first — exactly as the server does at startup. Without
+	// it, renaming an MFA-enrolled admin would fail and roll back.
+	if cfg.MFAKeyFile != "" {
+		key, err := server.LoadMFAKey(cfg.MFAKeyFile)
+		if err != nil {
+			return err
+		}
+		if err := st.SetMFAKey(key); err != nil {
+			return err
+		}
+	}
 	by := store.Manager{Actor: "system:cli", Role: store.RoleSuperAdmin}
 	if err := st.RenameLocalUser(context.Background(), by, *from, *to, *name); err != nil {
 		return err

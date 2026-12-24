@@ -13,6 +13,7 @@ import (
 
 	"offpatch/internal/manifest"
 	"offpatch/internal/store"
+	"offpatch/internal/totp"
 )
 
 func init() { store.PasswordIterations = 1000 }
@@ -219,5 +220,74 @@ func TestSetupCodeCmd(t *testing.T) {
 	out.Reset()
 	if err := setupCodeCmd([]string{"-config", cfg2, "-if-needed"}, &out); err != nil || !strings.Contains(out.String(), "no setup code needed") {
 		t.Fatalf("-if-needed without the account: %v %s", err, out.String())
+	}
+}
+
+// TestRenameAdminResealsEnrolledMFA guards the CLI wiring: rename-admin must
+// load the MFA key so renameMFA can re-seal an enrolled authenticator's secret
+// under the new email. Without the key the rename would fail and roll back.
+func TestRenameAdminResealsEnrolledMFA(t *testing.T) {
+	cfg, data := labConfig(t)
+	if err := os.MkdirAll(data, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("ab", 32) // 64 hex chars = 32 bytes
+	if err := os.WriteFile(filepath.Join(data, "mfa.key"), []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyBytes := make([]byte, 32)
+	for i := range keyBytes {
+		keyBytes[i] = 0xab
+	}
+
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	// Create and enrol a user whose TOTP secret is sealed with the old email.
+	st, err := store.Open(filepath.Join(data, "pm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return at }
+	if err := st.SetMFAKey(keyBytes); err != nil {
+		t.Fatal(err)
+	}
+	by := store.Manager{Actor: "system:cli", Role: store.RoleSuperAdmin}
+	if _, err := st.CreateLocalUser(ctx, by, store.NewLocalUser{Email: "clerk@bank.example", DisplayName: "Clerk", Role: store.RoleUser, Password: "correct horse battery"}, false); err != nil {
+		t.Fatal(err)
+	}
+	l, err := st.LoginPassword(ctx, "clerk@bank.example", "correct horse battery", time.Hour)
+	if err != nil || !l.MFAEnrollment || l.Token == "" {
+		t.Fatalf("enrolment login: %+v %v", l, err)
+	}
+	en, err := st.MFAEnrollStart(ctx, "clerk@bank.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := totp.DecodeSecret(en.SecretBase32)
+	if _, err := st.MFAEnrollConfirm(ctx, "clerk@bank.example", totp.Code(sec, at), l.Token); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	// Rename through the CLI (it must load the MFA key itself).
+	var out bytes.Buffer
+	if err := renameAdminCmd([]string{"-config", cfg, "-from", "clerk@bank.example", "-to", "teller@bank.example"}, &out); err != nil {
+		t.Fatalf("rename-admin failed (MFA key not loaded?): %v", err)
+	}
+
+	// The authenticator still verifies under the new email — proof the secret
+	// was re-sealed, which only happens if the CLI loaded the key.
+	st2, err := store.Open(filepath.Join(data, "pm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	later := at.Add(60 * time.Second) // a fresh TOTP step (avoid replay guard)
+	st2.Now = func() time.Time { return later }
+	if err := st2.SetMFAKey(keyBytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st2.LoginMFA(ctx, "teller@bank.example", totp.Code(sec, later), "", time.Hour); err != nil {
+		t.Fatalf("authenticator broken after CLI rename: %v", err)
 	}
 }
