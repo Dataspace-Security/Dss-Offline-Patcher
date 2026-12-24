@@ -84,3 +84,24 @@ func TestCheckAgentExeSignature(t *testing.T) {
 		t.Fatal("a modified program was accepted")
 	}
 }
+
+// -vendor verifies against the embedded company EV root (no PEM file). A file
+// signed by anything other than the company's EV certificate must be rejected,
+// which proves the flag routes to that root pool.
+func TestCheckAgentExeVendor(t *testing.T) {
+	id, err := codesign.Create(t.TempDir(), "DSS Patcher Agent (test)", "DATASPACE SECURITY PRIVATE LIMITED", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := buildWindowsExe(t, "agent")
+	signed, err := codesign.SignPE(built, id, "DSS Patcher Agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(agentCheck{vendor: true}).verifies() {
+		t.Fatal("-vendor should trigger signature verification")
+	}
+	if _, err := (agentCheck{vendor: true}).check(built, signed); err == nil || !strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("a non-vendor signer verified under -vendor: %v", err)
+	}
+}

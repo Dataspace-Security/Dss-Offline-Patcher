@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -21,6 +22,45 @@ const (
 
 func isAgentPackage(p store.Package) bool {
 	return p.Kind == "agent" || strings.HasPrefix(p.PackageID, "offpatch-agent-")
+}
+
+// latestApprovedAgent returns the highest version among approved agent
+// packages, or "" when none is approved. This is the version endpoints should
+// be on; a device below it is "agent outdated".
+func (s *Server) latestApprovedAgent(ctx context.Context) (string, error) {
+	pkgs, err := s.store.ListPackages(ctx, "approved")
+	if err != nil {
+		return "", err
+	}
+	latest := ""
+	for _, p := range pkgs {
+		if !isAgentPackage(p) || p.Version == "" {
+			continue
+		}
+		if latest == "" || store.VersionAtLeast(p.Version, latest) {
+			latest = p.Version
+		}
+	}
+	return latest, nil
+}
+
+// fillAgentOutdated marks endpoints whose reported agent version is behind the
+// latest approved agent package. Unknown versions (never checked in) and the
+// case of no approved agent package are left not-outdated.
+func fillAgentOutdated(eps []store.Endpoint, latest string) {
+	if latest == "" {
+		return
+	}
+	for i := range eps {
+		e := &eps[i]
+		if e.RetiredAt != "" {
+			continue
+		}
+		e.AgentLatest = latest
+		if e.AgentVersion != "" && !store.VersionAtLeast(e.AgentVersion, latest) {
+			e.AgentOutdated = true
+		}
+	}
 }
 
 // agentAllowed reports whether the caller may act on packageID: true for

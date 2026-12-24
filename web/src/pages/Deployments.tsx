@@ -245,6 +245,18 @@ export function NewDeploymentPage() {
   const dlPolicy = rollback ? null : policyDeadline(selected, policy.data);
   const ringNames = rings.map((r) => r.name.trim()).filter(Boolean).join(" → ");
 
+  // ?agent=1 (from Endpoints → "Update agents"): preselect the latest approved
+  // agent version. It still deploys as a normal agent rollout -- the engine
+  // skips endpoints already on it, and it needs the super admin to create and
+  // two bank admins to approve before it rolls out.
+  useEffect(() => {
+    if (sp.get("agent") !== "1" || packageId || !isSuper) return;
+    const agents = (pkgs.data ?? []).filter((p) => p.state === "approved" && isAgentPackage(p));
+    if (agents.length) {
+      setPackageId([...agents].sort((a, b) => (b.version || "").localeCompare(a.version || "", undefined, { numeric: true }))[0].package_id);
+    }
+  }, [pkgs.data, isSuper]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Auto-name until the user types a name.
   useEffect(() => {
     if (!nameTouched) setName(autoName(selected, rollback ? "rollback" : emergency ? "emergency" : ringNames || "rollout"));

@@ -53,6 +53,31 @@ import (
 //go:embed roots.pem
 var rootsPEM []byte
 
+// agentVendorRootPEM is the root of the company's EV code-signing certificate
+// (SSL.com), the one scripts/dist.sh verifies the released pmagent.exe against
+// (packaging/certs/sslcom-code-signing-root.pem; TestAgentVendorRootMatches
+// keeps the two identical). The release tarball does not ship packaging/, so
+// the server and preflight must carry this root in the binary to check, on an
+// installed machine, that the agent it will hand to the PCs is the vendor's
+// EV-signed build.
+//
+//go:embed agent_vendor_root.pem
+var agentVendorRootPEM []byte
+
+// AgentVendorRoots returns DefaultRoots plus the embedded company EV
+// code-signing root, for verifying the pmagent.exe a server offers.
+func AgentVendorRoots() (*x509.CertPool, error) {
+	base, err := DefaultRoots()
+	if err != nil {
+		return nil, err
+	}
+	p := base.Clone()
+	if !p.AppendCertsFromPEM(agentVendorRootPEM) {
+		return nil, errors.New("embedded agent vendor root unreadable")
+	}
+	return p, nil
+}
+
 // Result describes a verified signature.
 type Result struct {
 	Signer       string    // signer certificate subject CommonName, e.g. "Microsoft Corporation"

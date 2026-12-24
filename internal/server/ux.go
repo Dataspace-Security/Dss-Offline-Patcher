@@ -110,6 +110,11 @@ func (s *Server) missingFor(ctx context.Context, eps []store.Endpoint) error {
 		return err
 	}
 	fillMissing(eps, snap, nv.ready, nv.catalog)
+	latest, err := s.latestApprovedAgent(ctx)
+	if err != nil {
+		return err
+	}
+	fillAgentOutdated(eps, latest)
 	return nil
 }
 

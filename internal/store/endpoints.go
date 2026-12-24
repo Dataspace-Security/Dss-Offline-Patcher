@@ -71,6 +71,13 @@ type Endpoint struct {
 	// without intelligence and nothing ready to deploy.
 	Missing *EndpointMissing `json:"missing"`
 
+	// AgentOutdated/AgentLatest are filled by the API: the endpoint's reported
+	// AgentVersion is behind the latest approved agent package (AgentLatest).
+	// AgentOutdated is false when the agent version is unknown or no agent
+	// package is approved yet.
+	AgentOutdated bool   `json:"agent_outdated"`
+	AgentLatest   string `json:"agent_latest,omitempty"`
+
 	inventory []InventoryItem
 }
 

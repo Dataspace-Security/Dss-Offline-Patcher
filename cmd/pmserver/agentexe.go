@@ -29,6 +29,7 @@ func checkAgentExe(args []string) error {
 	signed := fs.String("signed", "", "the same pmagent.exe, signed")
 	var o agentCheck
 	fs.StringVar(&o.rootsPEM, "roots", "", "also verify the signature, trusting these root certificates (PEM) besides the system's")
+	fs.BoolVar(&o.vendor, "vendor", false, "also verify the signature, trusting the embedded company EV code-signing root (no PEM file needed)")
 	fs.StringVar(&o.publisher, "publisher", "", "also require this signer organization (or common name)")
 	fs.BoolVar(&o.timestamped, "timestamped", false, "also require a verified timestamp")
 	fs.Parse(args)
@@ -54,13 +55,14 @@ func checkAgentExe(args []string) error {
 // agentCheck holds the optional signature checks of check-agent-exe.
 type agentCheck struct {
 	rootsPEM    string
+	vendor      bool
 	publisher   string
 	timestamped bool
 	roots       *x509.CertPool // tests: instead of rootsPEM and the system's
 }
 
 func (o agentCheck) verifies() bool {
-	return o.rootsPEM != "" || o.publisher != "" || o.timestamped || o.roots != nil
+	return o.rootsPEM != "" || o.vendor || o.publisher != "" || o.timestamped || o.roots != nil
 }
 
 // check proves signed is built's program, only signed, and (when asked)
@@ -79,9 +81,12 @@ func (o agentCheck) check(built, signed []byte) (string, error) {
 	roots := o.roots
 	if roots == nil {
 		var err error
-		if o.rootsPEM != "" {
+		switch {
+		case o.vendor:
+			roots, err = authenticode.AgentVendorRoots()
+		case o.rootsPEM != "":
 			roots, err = authenticode.RootsWithPEM(o.rootsPEM)
-		} else {
+		default:
 			roots, err = authenticode.DefaultRoots()
 		}
 		if err != nil {

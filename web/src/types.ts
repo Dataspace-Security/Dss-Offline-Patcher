@@ -83,6 +83,9 @@ export type Endpoint = {
   hardware?: Hardware;
   // UX iteration: counts from update intelligence + catalog (null without intelligence)
   missing?: EndpointMissing | null;
+  // The reported agent is behind the latest approved agent package (agent_latest).
+  agent_outdated?: boolean;
+  agent_latest?: string;
 };
 export type Hardware = {
   manufacturer?: string; model?: string; serial_number?: string; cpu?: string; cpu_cores?: number; memory_bytes?: number;
