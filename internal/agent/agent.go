@@ -678,6 +678,9 @@ func (a *Agent) Cycle(ctx context.Context) error {
 		if n := cleanCache(filepath.Join(a.dir, "cache"), cacheMaxAge, time.Now()); n > 0 {
 			a.log.Info("removed stale cached payloads", "files", n)
 		}
+		if n := cleanCache(filepath.Join(a.dir, "installed"), cacheMaxAge, time.Now()); n > 0 {
+			a.log.Info("removed stale install marks", "files", n)
+		}
 	}
 	f, inv, reboot, err := a.collect()
 	if err != nil {
@@ -795,6 +798,7 @@ func (a *Agent) process(ctx context.Context, as store.Assignment, f Facts, inv [
 	// A Windows app (MSI, EXE, portable, MSIX) counts as present only when
 	// every copy of it is current (appUpToDate), as on the server.
 	if appUpToDate(pkg, inv) {
+		a.clearInstallMark(as) // inventory confirms it; the finished-install mark is done
 		a.report(ctx, as, "installed", 0, "already present in local inventory")
 		return
 	}
@@ -812,6 +816,19 @@ func (a *Agent) process(ctx context.Context, as store.Assignment, f Facts, inv [
 			a.report(ctx, as, "not_applicable", 0, "installed from the Mac App Store, which keeps it updated")
 			return
 		}
+	}
+	// Installed earlier but the result never reached the server (the machine
+	// was shut down between the installer finishing and the report): re-report
+	// the stored result instead of installing again, so a mid-install reboot
+	// does not restart the deployment from the beginning (DSSONE-23).
+	if m := a.readInstallMark(as, pkg.File.SHA256); m != nil {
+		log.Info("re-reporting a finished install instead of re-running it", "state", m.State, "exit", m.ExitCode)
+		res := Result{State: m.State, ExitCode: m.ExitCode, Detail: m.Detail}
+		rctx, cancel := context.WithTimeout(ctx, reportTimeout)
+		defer cancel()
+		a.finish(rctx, as, res)
+		a.afterInstall(rctx, as, res, pkg.File.Size)
+		return res.State == "pending_reboot"
 	}
 	// A per-user installer needs someone signed in: until then the target
 	// is deferred (no attempt used) and tried again at later check-ins.
@@ -883,6 +900,12 @@ func (a *Agent) process(ctx context.Context, as store.Assignment, f Facts, inv [
 	a.invAt = time.Time{} // refresh inventory at the next check-in
 	a.recheckSoon = a.recheckSoon || refreshesInventory(res)
 	log.Info("install finished", "state", res.State, "exit", res.ExitCode, "detail", res.Detail)
+	// Record the finished install before reporting it: if the report never
+	// reaches the server (the machine is shut down first), the next cycle
+	// re-reports this result instead of installing again (DSSONE-23).
+	if res.State == "installed" || res.State == "pending_reboot" {
+		a.writeInstallMark(as, pkg.File.SHA256, res)
+	}
 	rctx, cancel := context.WithTimeout(ictx, reportTimeout)
 	defer cancel()
 	a.finish(rctx, as, res)
