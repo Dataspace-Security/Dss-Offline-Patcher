@@ -124,7 +124,7 @@ func TestInstallerVendorSignedAgent(t *testing.T) {
 	t.Run("vendor-signed, server signed before", func(t *testing.T) {
 		r := run(t, vendorSigned, "1", "0", true)
 		if !bytes.Equal(r.offered, vendorSigned) || r.cert || strings.Contains(r.out, "BANNER") ||
-			!strings.Contains(r.out, "signed in the release by DATASPACE SECURITY PRIVATE LIMITED\n") ||
+			!strings.Contains(r.out, "signed in the release by DATASPACE SECURITY PRIVATE LIMITED") ||
 			!strings.Contains(r.out, "pmagent.exe is signed by DATASPACE SECURITY PRIVATE LIMITED\n") ||
 			strings.Contains(r.out, "signed by this server") || !strings.Contains(r.out, "SERVER_SIGNED=0") {
 			t.Fatalf("cert offered %v, same file %v:\n%s", r.cert, bytes.Equal(r.offered, vendorSigned), r.out)

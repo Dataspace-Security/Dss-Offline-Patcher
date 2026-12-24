@@ -2442,12 +2442,19 @@ PY
   # ships pmagent.exe already signed by a publicly trusted publisher: nothing to sign here, and no
   # certificate of this server to offer or to install on the PCs. (Comparing the file with itself
   # proves only that it carries a signature; Windows verifies it on each PC.)
+  STAGED_EV_VERIFIED=0
   if out=$("$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$STAGE/agent-dist/pmagent.exe" 2>/dev/null); then
     STAGED_SIGNER=${out#same program as the built pmagent.exe, signed by }
     # The publisher as people know it: the subject's organization (O=), else its common name.
     pub=$(printf '%s\n' "$STAGED_SIGNER" | tr ',' '\n' | sed -n 's/^O=//p' | head -n 1)
     [ -n "$pub" ] || pub=$(printf '%s\n' "$STAGED_SIGNER" | tr ',' '\n' | sed -n 's/^CN=//p' | head -n 1)
     STAGED_SIGNER=${pub:-$STAGED_SIGNER}
+    # Verify the signature actually chains to the company's EV code-signing root
+    # (embedded in pmserver, so no PEM file is needed on an installed machine)
+    # and carries a verified timestamp -- the build endpoint antivirus trusts.
+    if "$STAGE/pmserver" check-agent-exe -built "$STAGE/agent-dist/pmagent.exe" -signed "$STAGE/agent-dist/pmagent.exe" -vendor -timestamped >/dev/null 2>&1; then
+      STAGED_EV_VERIFIED=1
+    fi
   fi
   # Once the bank has signed pmagent.exe (--agent-exe), every later run keeps offering a signed copy
   # or says loudly that it cannot (a new release needs signing again).
@@ -2467,7 +2474,11 @@ PY
     SIGNED_AGENT=1
     ok "Windows agent for the PCs: keeping the bank-signed copy"
   elif [ -n "$STAGED_SIGNER" ]; then
-    ok "Windows agent for the PCs: signed in the release by $STAGED_SIGNER"
+    if [ "${STAGED_EV_VERIFIED:-0}" = 1 ]; then
+      ok "Windows agent for the PCs: EV-signed in the release by $STAGED_SIGNER (signature verifies to the SSL.com root, timestamped)"
+    else
+      ok "Windows agent for the PCs: signed in the release by $STAGED_SIGNER (signature not verified to the company EV root here; Windows verifies it on each PC)"
+    fi
   elif [ "$WANT_SIGNED" = 1 ] && [ "$SIGN_AGENT" != 1 ]; then
     banner "The PCs used to get a bank-signed pmagent.exe; this release ($AGENT_VER) is offered UNSIGNED, so endpoint" \
            "security may block it. Download pmagent.exe from the console (Agent setup), sign it (runbook 09) and run" \

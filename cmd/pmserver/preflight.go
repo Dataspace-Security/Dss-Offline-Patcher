@@ -13,11 +13,18 @@ import (
 	"path/filepath"
 	"time"
 
+	"offpatch/internal/acquire/authenticode"
+	"offpatch/internal/peimage"
 	"offpatch/internal/pki"
 	"offpatch/internal/server"
 	"offpatch/internal/store"
 	"offpatch/internal/upgrade"
 )
+
+// agentVendorPublisher is the organization on the company's EV code-signing
+// certificate; the released pmagent.exe is signed by it (scripts/dist.sh,
+// AGENT_PUBLISHER).
+const agentVendorPublisher = "DATASPACE SECURITY PRIVATE LIMITED"
 
 // errPreflightFailed: at least one check failed (exit status 2).
 var errPreflightFailed = errors.New("preflight: checks failed")
@@ -93,6 +100,7 @@ func (p *preflight) checksInto(ctx context.Context, cfgPath, work, binDir string
 	}
 	p.add("Settings (pmserver.json)", upgrade.CheckOK, "read by "+server.Version)
 	p.certificates(cfg)
+	p.agentSignature(cfg)
 
 	live := filepath.Join(cfg.DataDir, "pm.db")
 	st, err := os.Stat(live)
@@ -277,6 +285,59 @@ func (p *preflight) certificates(cfg *server.Config) {
 		}
 	}
 	p.add(name, result, detail)
+}
+
+// agentSignature checks the Windows agent this server hands to the PCs
+// (agent-dist/pmagent.exe): is it signed, by whom, and does the signature
+// verify to a trusted root. It never fails the upgrade -- an air-gapped bank
+// may run a self-signed or unsigned agent on purpose -- but it warns loudly,
+// because an agent that is not trusted by a publicly-known publisher is what
+// endpoint antivirus (e.g. Trend Micro) blocks.
+func (p *preflight) agentSignature(cfg *server.Config) {
+	const name = "Windows agent signature"
+	path := filepath.Join(cfg.DataDir, "agent-dist", "pmagent.exe")
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			p.add(name, upgrade.CheckWarn, "pmagent.exe is not staged in agent-dist; Windows PCs cannot download the agent")
+			return
+		}
+		p.errf(name, err)
+		return
+	}
+	roots, err := authenticode.AgentVendorRoots()
+	if err != nil {
+		p.errf(name, err)
+		return
+	}
+	res, err := authenticode.VerifyFile(path, authenticode.Options{Roots: roots})
+	if err == nil {
+		when := "no verified timestamp (the signature stops being valid when the certificate expires)"
+		if !res.SignedAt.IsZero() {
+			when = "timestamped " + res.SignedAt.UTC().Format("2006-01-02")
+		}
+		who := res.Organization
+		if who == "" {
+			who = res.Signer
+		}
+		if res.Organization == agentVendorPublisher {
+			p.add(name, upgrade.CheckOK, fmt.Sprintf("EV-signed by %s (issued by %s), signature verifies, %s", who, res.Issuer, when))
+		} else {
+			p.add(name, upgrade.CheckOK, fmt.Sprintf("signed by %s (issued by %s), signature verifies to a trusted root, %s", who, res.Issuer, when))
+		}
+		return
+	}
+	// The signature does not verify to a trusted root. Say who signed it, if
+	// anyone, so an operator can tell a self-signed server agent (fine when the
+	// bank trusts that certificate by Group Policy) from an unsigned one.
+	signer := ""
+	if b, rerr := os.ReadFile(path); rerr == nil {
+		signer = peimage.Signer(b)
+	}
+	if signer != "" {
+		p.add(name, upgrade.CheckWarn, fmt.Sprintf("signed by %q but the signature does not verify to a publicly-trusted root (self-signed, or trusted only by your own policy): endpoint antivirus may block it unless that certificate is trusted on the PCs (%v)", signer, err))
+		return
+	}
+	p.add(name, upgrade.CheckWarn, "unsigned: endpoint antivirus may block an agent that runs as SYSTEM and installs updates; serve a signed pmagent.exe (vendor EV build, or sign it on-premises)")
 }
 
 func (p *preflight) disk(name, dir string, need int64) {
