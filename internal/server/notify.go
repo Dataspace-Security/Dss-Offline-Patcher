@@ -721,7 +721,7 @@ func (m *mailer) sendWith(to, extra []string, subject, body string) ([]refusedRc
 	if err != nil {
 		return nil, fmt.Errorf("relay address %q (want host:port): %w", m.addr, err)
 	}
-	if err := checkEgress(host, m.external); err != nil {
+	if err := checkEgress(context.Background(), host, m.external); err != nil {
 		return nil, err
 	}
 	tc := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: m.roots}
@@ -935,6 +935,15 @@ func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a
 	if err != nil {
 		return err
 	}
+	// The gateway host is constant across recipients (checkSMSURLTemplate
+	// enforces it), so check egress once rather than per recipient.
+	var sample bytes.Buffer
+	if err := urlT.Execute(&sample, smsData{To: "+10000000000", Message: "x", Severity: a.Severity, Kind: a.Kind}); err != nil {
+		return fmt.Errorf("SMS gateway URL template: %w", err)
+	}
+	if err := checkEgress(ctx, hostOf(sample.String()), external); err != nil {
+		return err
+	}
 	method := strings.ToUpper(orDefault(g.Method, "POST"))
 	var errs []error
 	for _, to := range rcpts {
@@ -955,9 +964,6 @@ func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a
 		}
 		if err := checkHTTPURL(u.String()); err != nil {
 			return fmt.Errorf("SMS gateway URL: %w", err)
-		}
-		if err := checkEgress(hostOf(u.String()), external); err != nil {
-			return err
 		}
 		req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
 		if err != nil {
@@ -984,7 +990,7 @@ func sendSMSHTTP(ctx context.Context, g *store.SMSHTTPGateway, rcpts []string, a
 // ---- webhook ----
 
 func postWebhook(ctx context.Context, w *store.WebhookChannel, a store.Alert, external bool, proxyURL string) error {
-	if err := checkEgress(hostOf(w.URL), external); err != nil {
+	if err := checkEgress(ctx, hostOf(w.URL), external); err != nil {
 		return err
 	}
 	b, _ := json.Marshal(a)
@@ -1043,41 +1049,44 @@ func isPrivateIP(ip net.IP) bool {
 		ip.IsPrivate() || ip.IsUnspecified()
 }
 
-// confirmedExternal reports whether host definitely resolves to the public
-// internet: it is (or resolves to) at least one address and EVERY address is
-// public. A private literal, a host that also resolves to a private address,
-// or a lookup that fails (no DNS in the isolated zone) is NOT confirmed
-// external — the air-gap guard must never block an internal alert because a
-// resolver was briefly unavailable.
-func confirmedExternal(host string) bool {
+// confirmedExternal reports whether host reaches the public internet. It is
+// confirmed external when host is (or resolves to) AT LEAST ONE public
+// address: the guard fails safe, so a name that resolves to a mix of public
+// and private addresses is treated as external (the dialer may connect to the
+// public one, and an attacker who can add a private record must not be able to
+// smuggle an alert past the guard that way). A purely private literal/result,
+// or a lookup that fails (no DNS in the isolated zone), is NOT confirmed
+// external — the guard must never block an internal alert because a resolver
+// was briefly unavailable.
+func confirmedExternal(ctx context.Context, host string) bool {
 	if host == "" {
 		return false
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		return !isPrivateIP(ip)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil || len(addrs) == 0 {
 		return false
 	}
 	for _, a := range addrs {
-		if isPrivateIP(a.IP) {
-			return false
+		if !isPrivateIP(a.IP) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // checkEgress blocks a confirmed-external destination unless external
 // delivery is switched on. Internal destinations, and hosts that cannot be
 // resolved, always pass.
-func checkEgress(host string, external bool) error {
+func checkEgress(ctx context.Context, host string, external bool) error {
 	if external {
 		return nil
 	}
-	if confirmedExternal(host) {
+	if confirmedExternal(ctx, host) {
 		return fmt.Errorf("refusing to send an alert to %q: it resolves to a public address and external delivery is off; enable it under Settings → Notifications to let alerts leave the isolated zone", host)
 	}
 	return nil

@@ -888,7 +888,7 @@ func TestConfirmedExternal(t *testing.T) {
 		{"1.1.1.1", true},
 	}
 	for _, c := range cases {
-		if got := confirmedExternal(c.host); got != c.want {
+		if got := confirmedExternal(context.Background(), c.host); got != c.want {
 			t.Errorf("confirmedExternal(%q) = %v, want %v", c.host, got, c.want)
 		}
 	}
@@ -896,20 +896,20 @@ func TestConfirmedExternal(t *testing.T) {
 
 func TestCheckEgress(t *testing.T) {
 	// External delivery off: a public destination is blocked, an internal one passes.
-	if err := checkEgress("8.8.8.8", false); err == nil {
+	if err := checkEgress(context.Background(), "8.8.8.8", false); err == nil {
 		t.Fatal("expected a public destination to be blocked when external delivery is off")
 	} else if !strings.Contains(err.Error(), "external delivery is off") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if err := checkEgress("127.0.0.1", false); err != nil {
+	if err := checkEgress(context.Background(), "127.0.0.1", false); err != nil {
 		t.Fatalf("internal destination blocked: %v", err)
 	}
 	// A host that cannot be resolved must pass (no DNS in the isolated zone).
-	if err := checkEgress("relay.bank.invalid", false); err != nil {
+	if err := checkEgress(context.Background(), "relay.bank.invalid", false); err != nil {
 		t.Fatalf("unresolvable host blocked: %v", err)
 	}
 	// External delivery on: anything passes the guard.
-	if err := checkEgress("8.8.8.8", true); err != nil {
+	if err := checkEgress(context.Background(), "8.8.8.8", true); err != nil {
 		t.Fatalf("public destination blocked with external delivery on: %v", err)
 	}
 }
