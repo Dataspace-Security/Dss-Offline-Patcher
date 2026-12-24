@@ -170,9 +170,12 @@ func appPresentOn(inv []InventoryItem, p Package) (bool, string, string) {
 	if proof == nil {
 		return false, "", ""
 	}
-	why := "inventory shows " + firstNonEmpty(proof.Name, proof.ID) + " " + proof.Version
-	if msiCodeMatch(p, *proof) && (proof.Version == "" || p.Version == "") {
+	why := strings.TrimSpace("inventory shows " + firstNonEmpty(proof.Name, proof.ID) + " " + proof.Version)
+	switch {
+	case msiCodeMatch(p, *proof) && (proof.Version == "" || p.Version == ""):
 		why = "inventory shows product " + p.ProductCode
+	case exeCodeMatch(p, *proof) && proof.Version == "":
+		why = "inventory shows product " + exeDetect(p).ProductCode
 	}
 	return true, why, evidenceLine(*proof)
 }

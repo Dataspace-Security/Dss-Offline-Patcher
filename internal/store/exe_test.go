@@ -127,6 +127,38 @@ func TestExeDetectFallsBackToPackageName(t *testing.T) {
 	}
 }
 
+// DSSONE-24: an EXE matched by its ARP product code verifies even when the
+// installed entry reports no DisplayVersion (a strong code match, as an MSI
+// code match already does); a weaker name-only match still needs a version,
+// so a version-less entry there must not verify.
+func TestExeVerifiesOnProductCodeWithoutVersion(t *testing.T) {
+	// webView2Pkg names the ARP code "Microsoft EdgeWebView".
+	noVer := InventoryItem{Kind: "product", ID: "Microsoft EdgeWebView", Name: "Microsoft Edge WebView2 Runtime"}
+	ok, why, ev := presentOn([]InventoryItem{noVer}, OSFacts{}, webView2Pkg, nil)
+	if !ok {
+		t.Fatal("product-code match with no DisplayVersion must verify (DSSONE-24)")
+	}
+	if !strings.Contains(why, "product") || ev == "" {
+		t.Fatalf("why/evidence: %q %q", why, ev)
+	}
+	// An older DisplayVersion under the same code still fails.
+	old := noVer
+	old.Version = "140.0.3485.94"
+	if ok, _, _ := presentOn([]InventoryItem{old}, OSFacts{}, webView2Pkg, nil); ok {
+		t.Fatal("older DisplayVersion under the product code must not verify")
+	}
+	// vcEXE64 has no product code: a name match without a version must not verify.
+	nameNoVer := InventoryItem{Kind: "product", ID: "{no-code}", Name: "Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.44.35211"}
+	if ok, _, _ := presentOn([]InventoryItem{nameNoVer}, OSFacts{}, vcEXE64, nil); ok {
+		t.Fatal("name-only match with no DisplayVersion must stay unverified")
+	}
+	withVer := nameNoVer
+	withVer.Version = "14.44.35211.0"
+	if ok, _, _ := presentOn([]InventoryItem{withVer}, OSFacts{}, vcEXE64, nil); !ok {
+		t.Fatal("name match at the version must verify")
+	}
+}
+
 func TestAgentSupportsExe(t *testing.T) {
 	for v, want := range map[string]bool{"0.9.0": true, "0.9.1": true, "1.0": true, "v0.10.0": true, "0.8.9": false, "0.6.5": false, "": false, "dev": false} {
 		if got := AgentSupportsExe(v); got != want {
