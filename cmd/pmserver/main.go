@@ -78,6 +78,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "rename-admin":
+			if err := renameAdminCmd(os.Args[2:], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+			return
 		case "setup-code":
 			if err := setupCodeCmd(os.Args[2:], os.Stdout); err != nil {
 				fmt.Fprintln(os.Stderr, "error:", err)
@@ -394,6 +400,43 @@ func runAdminCmd(cmd string, args []string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "created the built-in super admin (password shown ONCE; only its hash is stored)\nemail:    %s\npassword: %s\n", u.Email, pw)
+	return nil
+}
+
+// renameAdminCmd changes a local super admin's sign-in id (email) and, with
+// -name, its display name — so a bank can replace the vendor's default
+// super-admin id with its own. The audit history keeps the old name; the
+// account's sessions end and it signs in again with the new email, the same
+// password and authenticator.
+//
+//	pmserver rename-admin -config /etc/offpatch/pmserver.json -from superadmin@dataspacesecurity.com -to admin@bank.example -name "Bank IT Security"
+func renameAdminCmd(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("rename-admin", flag.ContinueOnError)
+	cfgPath := fs.String("config", "pmserver.json", "server config")
+	from := fs.String("from", store.DefaultSuperAdminEmail, "current sign-in email of the account to rename")
+	to := fs.String("to", "", "new sign-in email")
+	name := fs.String("name", "", "new display name (optional; kept as-is when empty)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *to == "" {
+		return fmt.Errorf("-to is required: the new sign-in email")
+	}
+	cfg, err := server.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(filepath.Join(cfg.DataDir, "pm.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	by := store.Manager{Actor: "system:cli", Role: store.RoleSuperAdmin}
+	if err := st.RenameLocalUser(context.Background(), by, *from, *to, *name); err != nil {
+		return err
+	}
+	e, _ := store.NormalizeEmail(*to)
+	fmt.Fprintf(out, "renamed the super admin; its sessions ended, sign in again with the new email and the same password\nemail: %s\n", e)
 	return nil
 }
 

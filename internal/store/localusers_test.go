@@ -328,3 +328,47 @@ func TestUserManagementLimits(t *testing.T) {
 		t.Error("HasLocalSuperAdmin")
 	}
 }
+
+// DSSONE-22: a local super admin can be renamed to the bank's own id. The live
+// identity moves (sign-in, role, display name), the old sessions end, the old
+// id stops working and the new one works with the same password; an id already
+// in use is refused.
+func TestRenameLocalUser(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	mkUser(t, s, bySuper, "superadmin@dataspacesecurity.com", RoleSuperAdmin)
+	l, err := s.LoginPassword(ctx, "superadmin@dataspacesecurity.com", pw, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := Manager{Actor: "system:cli", Role: RoleSuperAdmin}
+	if err := s.RenameLocalUser(ctx, by, "superadmin@dataspacesecurity.com", "admin@bank.example", "Bank IT Security"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LookupSession(ctx, l.Token); err == nil {
+		t.Fatal("the old session is still valid after the rename")
+	}
+	if _, err := s.LoginPassword(ctx, "superadmin@dataspacesecurity.com", pw, time.Hour); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("the old id still signs in: %v", err)
+	}
+	nl, err := s.LoginPassword(ctx, "admin@bank.example", pw, time.Hour)
+	if err != nil || nl.Role != RoleSuperAdmin {
+		t.Fatalf("new id login: %v %+v", err, nl)
+	}
+	us, err := s.ListUsers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(us) != 1 || us[0].Username != "admin@bank.example" || us[0].DisplayName != "Bank IT Security" {
+		t.Fatalf("users after rename: %+v", us)
+	}
+	// Renaming onto an id already in use is refused.
+	mkUser(t, s, by, "taken@bank.example", RoleUser)
+	if err := s.RenameLocalUser(ctx, by, "admin@bank.example", "taken@bank.example", ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("rename onto an existing id: %v", err)
+	}
+	// A display-name-only change (same id) keeps the account working.
+	if err := s.RenameLocalUser(ctx, by, "admin@bank.example", "admin@bank.example", "Security Team"); err != nil {
+		t.Fatalf("display-name-only rename: %v", err)
+	}
+}

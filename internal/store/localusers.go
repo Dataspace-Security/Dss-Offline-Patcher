@@ -352,6 +352,84 @@ func (s *Store) SetLocalUserRole(ctx context.Context, by Manager, email, role, r
 	})
 }
 
+// RenameLocalUser changes a local user's sign-in id (email) and/or display
+// name, moving the live identity — users, local_users and any MFA enrolment —
+// to the new email. Historical records (the audit log, approvals, who set
+// what) keep the old name, so the audit trail is never rewritten. The user's
+// sessions end; they sign in again with the new email, the same password and
+// the same authenticator. This lets a bank replace the vendor's default
+// super-admin id (superadmin@dataspacesecurity.com) with its own so the
+// console no longer looks vendor-operated (DSSONE-22).
+func (s *Store) RenameLocalUser(ctx context.Context, by Manager, oldEmail, newEmail, newDisplayName string) error {
+	from, err := NormalizeEmail(oldEmail)
+	if err != nil {
+		return err
+	}
+	to, err := NormalizeEmail(newEmail)
+	if err != nil {
+		return err
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		t, err := getUserTarget(tx, from)
+		if err != nil {
+			return err
+		}
+		if !t.local {
+			return Errf(ErrConflict, "%s signs in with SSO; its id is managed by the identity provider", from)
+		}
+		if err := checkCredentials(by, t.role, t.role); err != nil {
+			return err
+		}
+		dn := newDisplayName
+		if strings.TrimSpace(dn) == "" {
+			if err := tx.QueryRow(`SELECT display_name FROM local_users WHERE email=?`, from).Scan(&dn); err != nil {
+				return err
+			}
+		}
+		if dn, err = cleanDisplayName(dn, to); err != nil {
+			return err
+		}
+		if to != from {
+			var exists int
+			if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM users WHERE lower(username)=?) + (SELECT COUNT(*) FROM local_users WHERE email=?)`, to, to).Scan(&exists); err != nil {
+				return err
+			}
+			if exists > 0 {
+				return Errf(ErrConflict, "a user %s already exists", to)
+			}
+			// Move the live identity. No foreign keys, so update each table.
+			if _, err := tx.Exec(`UPDATE users SET username=?, email=? WHERE username=?`, to, to, from); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE local_users SET email=? WHERE email=?`, to, from); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE mfa SET email=? WHERE email=?`, to, from); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE local_users SET display_name=? WHERE email=?`, dn, to); err != nil {
+			return err
+		}
+		// End the old sessions, drop any pending setup code, reset lock state
+		// on both ids. The user signs in again under the new email.
+		if _, err := tx.Exec(`UPDATE sessions SET revoked=1 WHERE username=?`, from); err != nil {
+			return err
+		}
+		if err := deleteSetupCode(tx, from); err != nil {
+			return err
+		}
+		if err := clearAuthLocks(tx, from); err != nil {
+			return err
+		}
+		if err := clearAuthLocks(tx, to); err != nil {
+			return err
+		}
+		return s.audit(tx, Ev{Actor: by.Actor, Action: "user.renamed", ObjectType: "user", ObjectID: from,
+			Details: map[string]any{"from": from, "to": to, "display_name": dn, "role": t.role}})
+	})
+}
+
 // PasswordLogin is the result of a successful email + password sign-in.
 type PasswordLogin struct {
 	Token              string
