@@ -935,6 +935,10 @@ func (s *Store) endExceptionOnInstall(tx *sql.Tx, endpointID, packageID string) 
 		}
 		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	rows.Close()
 	const reason = "ended automatically: package verified installed"
 	for _, id := range ids {
