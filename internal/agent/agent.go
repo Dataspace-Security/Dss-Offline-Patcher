@@ -32,7 +32,7 @@ import (
 )
 
 // Version is set at build time: -ldflags "-X offpatch/internal/agent.Version=1.2.3".
-var Version = "0.10.10"
+var Version = "0.10.11"
 
 // State is persisted in <state-dir>/agent.json (0600).
 type State struct {
