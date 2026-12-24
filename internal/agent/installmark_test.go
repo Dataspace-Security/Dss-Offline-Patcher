@@ -39,6 +39,26 @@ func TestInstallMarkRoundTrip(t *testing.T) {
 	}
 }
 
+// Distinct (deployment, package) pairs that collapse to the same readable
+// prefix under the lossy markSafe must still get distinct mark files, so one
+// install's mark never overwrites another's.
+func TestInstallMarkNoCollision(t *testing.T) {
+	a := markAgent(t)
+	// "a_"/"b" and "a"/"_b" both have the readable prefix "a___b".
+	one := store.Assignment{DeploymentID: "a_", PackageID: "b"}
+	two := store.Assignment{DeploymentID: "a", PackageID: "_b"}
+	if a.markPath(one.DeploymentID, one.PackageID) == a.markPath(two.DeploymentID, two.PackageID) {
+		t.Fatal("distinct (dep,pkg) pairs share a mark file")
+	}
+	a.writeInstallMark(one, "sha-1", Result{State: "installed"})
+	a.writeInstallMark(two, "sha-2", Result{State: "pending_reboot"})
+	m1 := a.readInstallMark(one, "sha-1")
+	m2 := a.readInstallMark(two, "sha-2")
+	if m1 == nil || m1.State != "installed" || m2 == nil || m2.State != "pending_reboot" {
+		t.Fatalf("marks collided: %+v %+v", m1, m2)
+	}
+}
+
 // A stale mark (install that was confirmed by other means long ago) is swept.
 func TestInstallMarkSweptOnAge(t *testing.T) {
 	a := markAgent(t)

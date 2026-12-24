@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -45,7 +47,12 @@ func markSafe(s string) string {
 }
 
 func (a *Agent) markPath(dep, pkg string) string {
-	return filepath.Join(a.dir, "installed", markSafe(dep)+"__"+markSafe(pkg)+".json")
+	// markSafe is lossy (every disallowed byte, including '/' and '_', maps to
+	// '_'), so the readable prefix alone can collide for crafted ids. A short
+	// hash of the exact dep+pkg key makes the file name unique per pair.
+	sum := sha256.Sum256([]byte(dep + "\x00" + pkg))
+	name := markSafe(dep) + "__" + markSafe(pkg) + "-" + hex.EncodeToString(sum[:8]) + ".json"
+	return filepath.Join(a.dir, "installed", name)
 }
 
 // writeInstallMark records a finished install (best effort: a write failure
